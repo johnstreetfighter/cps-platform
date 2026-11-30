@@ -19,7 +19,24 @@ Each section records:
 - Dump data: none
 ```
 
-There are no crates yet.
+## cps2-machine
+
+- Checked: 2026-11-30
+- Origin: moved from sfa-definitive, at commit `ae2f8a9`, the head of sfa-definitive#131.
+  - `machine.rs` is the generic part of `crates/sfa-engine/src/machine.rs`: the `Board` trait, the machine and its impl, and `BusEvent`. `SfaBoard`, `SfaMachine`, `REGIONS` and the masks stay in sfa-definitive.
+  - `ops.rs`, `bcd.rs` and `eeprom.rs` come from `crates/sfa-engine/src/ops.rs` and `crates/sfa-engine/src/eeprom.rs`.
+  - Seven more forms come from `crates/cps2-machine/src/ops.rs` at sfa-definitive's tag `archive/cps-platform-cps2-machine` (`9e3daf6`). Six were first found in `ssf2xj`'s start-up code (`guard_btst`, `move_w_imm_postinc`, `ori_l_imm`, `long_reg_op`, `cmp_b_disp`, `lea_abs_short`); the seventh is `set_sr`.
+  - The projects' own account made every commit to these files.
+- Source compared: MAME at tag `mame0289` (github.com/mamedev/mame), fetched and read on 2026-11-30. Paths read:
+  - `src/devices/machine/eepromser.cpp`, `eepromser.h`, `eeprom.cpp`, `eeprom.h`.
+  - `src/devices/cpu/m68000/m68000.cpp`, `m68000.h`, `m68000.lst`, `m68000-head.h`. `m68000-sdf.cpp` and `m68kcpu.cpp` were searched, not read through. CPS-2's 68000 is `m68000_device` in `m68000.cpp`.
+  - `src/mame/capcom/cps2.cpp`, `cps1.cpp`, `cps1.h`, `cps1_v.cpp`.
+- `eeprom.rs`: behaviour matched against MAME 0.289's bus log; source compared with `eepromser.cpp` and `eeprom.cpp`; no structure, identifiers or comments taken. Its busy times (1 ms erase, 1.75 ms write) are what MAME's model shows on the bus.
+- `machine.rs`: behaviour matched against MAME 0.289's bus log; source compared with `cps2.cpp`, `cps1.cpp`, `cps1_v.cpp` and `m68000.cpp`; no structure, identifiers or comments taken. The five CPS-A values at power-on are the defaults MAME sets in `cps1_v.cpp`, as its frame 0 dump shows them. They are the baseline's choice, not ROM data.
+- `ops.rs`: behaviour matched against MAME 0.289's bus log; source compared with `m68000.h`, `m68000.cpp` and `m68000.lst`; no structure, identifiers or comments taken.
+- Ported code: `bcd.rs`. It holds `abcd_mem_predec` and `sbcd_mem_predec`. The decimal addition in `abcd_mem_predec` follows `alu_abcd8` in MAME's `src/devices/cpu/m68000/m68000.h` at `mame0289` step for step (BSD-3-Clause, copyright holder Olivier Galibert). The notice is in the file's header.
+- Licence exception: `bcd.rs` is BSD-3-Clause, for the reason above. The rest of the crate is `MIT OR Apache-2.0`, so the crate's licence expression is `(MIT OR Apache-2.0) AND BSD-3-Clause`.
+- Dump data: none. No ROM bytes, tables, keys, graphics, sound or text. Comments and tests cite evidence from bus logs: ROM addresses, frame and cycle numbers, instruction forms, small operand fields that decide a form's cost (shift counts), register numbers, and status register values seen on the bus. They quote no larger immediates.
 
 ## Binary files
 
