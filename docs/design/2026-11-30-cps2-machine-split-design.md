@@ -1,6 +1,6 @@
 # Design: splitting the CPS-2 machine out of the games
 
-Status: draft for review (2026-11-30). Tracked by sf2-definitive#134. No code has been written yet.
+Status: approved by the owner (2026-11-30), with the decisions at the end. Tracked by sf2-definitive#134. No code has been written yet.
 
 ## The problem
 
@@ -15,7 +15,7 @@ Status: draft for review (2026-11-30). Tracked by sf2-definitive#134. No code ha
 
 No generic task framework exists yet either. In `sfa-engine/src/kernel.rs`, `Resume`, `After` and `Yield` are lists of `sfa3` addresses, and `Kernel` has `sfa3`'s slot table, state bytes and trap numbers built in.
 
-So moving the code means choosing how a game attaches its own state and behaviour to a shared machine. That choice is this document.
+So moving the code means choosing how a game attaches its own state and behaviour to a shared machine. That choice is this document. The task framework is not part of #134: it is designed with sf2-definitive's scheduler slice (#144), when a second game can show what the two kernels share.
 
 ## The design
 
@@ -93,46 +93,9 @@ The input queue uses its own `InputChange { frame, port, mask, pressed }`, so th
 
 The six forms sf2-definitive's start-up slice wrote inline (listed in its `docs/reference/start-up.md`) join them, each with a short note on the bus order the bus log confirmed. One example is `move.l (An)+,-(An)`, which does its prefetch before its writes and writes the low word first.
 
-### `Kernel<R>`: what the task framework can share
+### The task framework waits for #144
 
-A scheduler loop is translated game code: it reads slot bytes at the game's addresses, on the game's cycles. That code stays in each game. What both games' Capcom kernels have in common, and what this crate can hold, is small:
-
-```rust
-/// How a task gives up the processor. `R` is the game's resume type: an
-/// enum whose variants each name the original address they stand for.
-pub enum Yield<R> {
-    /// Asleep for `frames` passes; `ret` is the address after the call.
-    Sleep { frames: u8, ret: u32, resume: R },
-    /// The same sleep entered by a jump.
-    SleepJmp { frames: u8, resume: R },
-    /// Ready again on the next pass.
-    Ready { ret: u32, resume: R },
-    /// The task is over and its slot is free.
-    End,
-}
-
-/// Each slot's Rust continuation (ADR 0017 in sf2-definitive, ADR 0015 in
-/// sfa-definitive): the state the original parks on the task's stack.
-pub struct Tasks<R, P, const N: usize> {
-    parked: [Option<(R, P)>; N],
-}
-
-/// The loop the game translated, driven until a frame is finished.
-pub trait Scheduler<B: Board> {
-    type Stop;
-    fn step(&mut self, m: &mut Machine<B>) -> Result<(), Self::Stop>;
-    fn run_frame(&mut self, m: &mut Machine<B>) -> Result<(), Self::Stop> {
-        while !m.has_frame() {
-            self.step(m)?;
-        }
-        Ok(())
-    }
-}
-```
-
-`P` is the game's record of how a task was parked (for `sfa3`, which trap it went through). sfa-definitive's `Kernel` becomes its own `Scheduler` over `Tasks<Resume, Parked, 16>`.
-
-This shape is only a guess until a second game uses it. The proposal is to land `Yield`, `Tasks` and `Scheduler` with sfa-definitive's kernel on them, then let sf2-definitive's scheduler slice (#144) confirm or change the shape before anyone else depends on it.
+A scheduler loop is translated game code: it reads slot bytes at the game's addresses, on the game's cycles, so that code stays in each game. What two Capcom kernels have in common can only be seen once a second one is translated. Until sf2-definitive's scheduler slice (#144) is, a shared `Yield`, task table or scheduler trait would be a shape only `sfa3` uses, and this repository doesn't publish those (the same reason QSound stays behind). sfa-definitive's `kernel.rs` stays where it is, untouched by #134, and #144 designs the framework with both kernels in view.
 
 ## The four questions
 
@@ -151,11 +114,10 @@ Every batch is one commit on the sfa-definitive PR. Each must pass sfa-definitiv
 
 1. **Expand, inside sfa-definitive.** Add `pub board: SfaBoard` to sfa's own `Machine`. Move into it `sound`, `sound_rom`, `sound_trace`, `audio`, `audio_pending`, `video`, `sprite_sources`, `qsound_count`, `a1` and `d2`. Rewrite the uses mechanically, so that `m.a1` becomes `m.board.a1` (about 220 sites for those two alone, done by script with no other change). Nothing moves between repositories yet.
 2. **Hooks, inside sfa-definitive.** Add a local `Board` trait with the hooks above, implement it for `SfaBoard`, and route `sync_sound`, the `804041` reset, palette DMA and the frame cut through it. Turn `begin_sprite_list`, `note_sprites` and `note_unsourced` into an extension trait (`SfaMachine`) so their call sites keep the method syntax. `CapturedFrame` becomes `SfaBoard::Frame`.
-3. **Switch.** Point sfa-engine at `cps-platform` by commit. `crate::machine` becomes `pub type Machine = cps2_machine::Machine<SfaBoard>;` plus re-exports of `BusEvent` and the rest, and keeps `work_mask`, `sound_mask`, `REGIONS` and `SfaBoard`. `crate::ops` and `crate::eeprom` become re-exports. A translated routine still writes `fn f(m: &mut Machine)` and reads `crate::machine`, `crate::ops` and `crate::eeprom`, so open branches that touch only routines still build. Branches that use the old field names (`m.a1`) need the batch 1 rename. The PR says so, and gives the one-line `sed` for it.
-4. **Kernel.** Move `Kernel` onto `Tasks` and `Scheduler`. `Resume`, `After`, `FadeOutReturn`, `Parked`, the slot table and the loop stay in `kernel.rs`, and `Yield` becomes `cps2_machine::tasks::Yield<Resume>` behind a local type alias.
-5. **Contract.** Delete the dead code in sfa-engine that the shims replaced. The shims stay until no open branch needs them (ADR 0001, decision 8).
+3. **Switch.** Point sfa-engine at `cps-platform` by commit. `crate::machine` becomes `pub type Machine = cps2_machine::Machine<SfaBoard>;` plus re-exports of `BusEvent` and the rest, and keeps `work_mask`, `sound_mask`, `REGIONS` and `SfaBoard`. `crate::ops` and `crate::eeprom` become re-exports. A translated routine still writes `fn f(m: &mut Machine)` and reads `crate::machine`, `crate::ops` and `crate::eeprom`, so open branches that touch only routines still build. Branches that use the old field names (`m.a1`) take the batch 1 rename. The owner accepted that, so batch 1 doesn't wait for open branches to merge. The PR gives the one-line `sed` for it.
+4. **Contract.** Delete the dead code in sfa-engine that the shims replaced. The shims stay until no open branch needs them (ADR 0001, decision 8).
 
-There is one known behaviour difference to settle in batch 3. The stranded `cps2-machine` starts the CPS-A registers at MAME's values, so the first five are `9200`, `9000`, `9040`, `9080` and `9100`. sfa-definitive's `main` starts them at zero. sf2-definitive's frame claims need MAME's values. The stranded commit reported that sfa's tests passed with them, but that was before sfa's later claims, so batch 3 runs sfa's suite with MAME's values and reports the result. If anything fails, that is a question for the owner, not something to patch around.
+There is one known behaviour difference to settle in batch 3. The stranded `cps2-machine` starts the CPS-A registers at MAME's values, so the first five are `9200`, `9000`, `9040`, `9080` and `9100`. sfa-definitive's `main` starts them at zero. sf2-definitive's frame claims need MAME's values. The shared machine uses MAME's values. The stranded commit reported that sfa's tests passed with them, but that was before sfa's later claims, so batch 3 runs sfa's whole suite with MAME's values. If anything fails, the work stops there and the evidence goes to the owner: the failing test, the frame and the column. Falling back to zeros or patching around the failure is not an option.
 
 ### 3. sf2-definitive's `sfa-compare` pin moves to sfa-definitive's `main`, in its own PR
 
@@ -172,21 +134,23 @@ Yes, before #134's sf2-definitive PR, so that PR changes one thing. Since the me
    - **Adapted:** the file gets the BSD-3-Clause header with the copyright holders named in `eepromser.cpp`, as `qsound.rs` and `video.rs` already have, and `PROVENANCE.md` lists it under "Ported code".
 4. The Opus review of the cps-platform PR repeats step 2 on its own before it approves.
 
-`machine.rs`, `ops.rs`, `kernel.rs` and `tasks.rs` get the same check against MAME's 68000 core (`m68kcpu.cpp` and its tables) and CPS-2 driver (`cps2.cpp`). Their comments cite MAME's bus log and memory map rather than its code. Nothing in `cps2-machine` comes from a dump: the ROM vectors and tables are read from the player's dump at run time, and the stand-in bytes stay in each game.
+`machine.rs` and `ops.rs` get the same check against MAME's 68000 core (`m68kcpu.cpp` and its tables) and CPS-2 driver (`cps2.cpp`). Their comments cite MAME's bus log and memory map rather than its code. Nothing in `cps2-machine` comes from a dump: the ROM vectors and tables are read from the player's dump at run time, and the stand-in bytes stay in each game.
 
 ## Order of the PRs
 
 1. This design, merged once the owner approves it.
 2. sf2-definitive: move the `sfa-compare` pin to sfa-definitive's `main` (question 3).
 3. sfa-definitive batches 1 and 2. Nothing goes public; they are refactors that keep the tests green.
-4. cps-platform: the `cps2-machine` crate (machine, ops including the six sf2 forms, EEPROM, tasks), with its `PROVENANCE.md` section written first.
-5. sfa-definitive batches 3 to 5, pinned to the candidate commit from step 4, with its pointer ADR.
+4. cps-platform: the `cps2-machine` crate (machine, ops including the six sf2 forms, EEPROM), with its `PROVENANCE.md` section written first.
+5. sfa-definitive batches 3 and 4, pinned to the candidate commit from step 4, with its pointer ADR.
 6. sf2-definitive: re-pin `cps2-machine` to cps-platform, delete the six inline forms, and drop ADR 0018's pin.
 7. `tools/every_game_check.py` on the candidate commit. Its report goes in the PRs from steps 4, 5 and 6.
 
-## Decisions for the owner
+## Decisions
 
-- Whether QSound and video stay behind as game hooks (question 1). This design recommends it.
-- Whether the task framework is the thin `Yield`/`Tasks`/`Scheduler` shape, landed now and confirmed by sf2-definitive's scheduler slice (#144). The other choice is to leave the task framework out of #134 and design it with #144.
-- Open sfa-definitive branches that use renamed fields (`m.a1`, `m.sound`…) need a one-line rename after batch 1. Is that acceptable, or should batch 1 wait until those branches merge?
-- The CPS-A power-on values: if sfa-definitive's suite fails with MAME's values in batch 3, which value does the shared machine use?
+The owner settled these on 2026-11-30.
+
+1. QSound and video stay behind as game hooks until the renderer and QSound move.
+2. The task framework is out of #134. `Yield`, the task table and the scheduler trait are designed with sf2-definitive's scheduler slice (#144), which therefore depends on #134 for the machine and owns the framework itself.
+3. After batch 1, open sfa-definitive branches take the one-line field rename. Batch 1 does not wait for them.
+4. The shared machine starts the CPS-A registers at MAME's values. If sfa-definitive's suite fails with them in batch 3, the work stops and the evidence goes to the owner.
