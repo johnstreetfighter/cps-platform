@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuse a commit message that contains an identifying name, an email or a personal path.
+exec "$(dirname "$0")/run-gate.sh" message "$1"

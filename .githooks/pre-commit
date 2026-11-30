@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuse a commit that is not made as the owner, or that adds anything the
+# public history must not hold. See tools/publication_gate.py.
+exec "$(dirname "$0")/run-gate.sh" staged

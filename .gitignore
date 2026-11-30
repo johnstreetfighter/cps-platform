@@ -1,0 +1,8 @@
+/target/
+**/*.rs.bk
+# Game data never enters this repository.
+/dumps/
+/roms/
+/captures/
+/extracted/
+__pycache__/

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Audit every outgoing commit, and refuse to push while gh is signed in as
+# a different account from the repository owner.
+owner=$(git remote get-url origin 2>/dev/null | sed -E 's#.*github\.com[:/]([^/]+)/.*#\1#')
+if [ -n "$owner" ] && command -v gh >/dev/null 2>&1; then
+  login=$(gh api user --jq .login 2>/dev/null)
+  if [ "$login" != "$owner" ]; then
+    echo "pre-push: gh is signed in as '$login', expected '$owner'. Run: gh auth switch --user $owner" >&2
+    exit 1
+  fi
+fi
+exec "$(dirname "$0")/run-gate.sh" push
