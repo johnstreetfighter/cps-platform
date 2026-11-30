@@ -17,6 +17,13 @@
 //! from those at run time. Stand-in bytes for a sound program that is not
 //! translated yet are the game's own, written after [`Machine::new`].
 //!
+//! The design calls the constructor `Machine::power_on`; here it is
+//! [`Machine::new`]. sfa-definitive's `SfaMachine` trait already has a
+//! `power_on` with different arguments, and Rust picks an inherent method
+//! before a trait method of the same name, so an inherent `power_on` would
+//! break every `Machine::power_on` call in sfa-definitive once its
+//! `Machine` becomes an alias of this one.
+//!
 //! # Restarting the sound CPU (ADR 0003)
 //!
 //! Rollback will save a board once a frame. ADR 0003 says a save holds the
@@ -30,20 +37,40 @@
 //! program that steps when it is called fits these hooks as well as one on
 //! a thread.
 //!
-//! The writes to replay reach the board through [`Board::after_write`]. It
-//! runs after every write, timed or untimed, before the clock moves on, so
-//! `m.clock` is the cycle the write is stamped with and [`Machine::slice`]
-//! is its slice. For an address in `618000-619fff`, the byte now in
-//! `m.shared[(address - 0x61_8000) as usize >> 1]` is what the sound CPU
-//! will see, and a board that records `(slice, offset, value)` there has
-//! the whole replay. Within a slice the main CPU goes first, so replaying a
-//! slice's writes and then running the sound CPU through that slice keeps
-//! the order the sound CPU saw them in. A byte write to the even half of a
-//! shared word stores nothing; recorded anyway, it replays as a write of
-//! the byte already there. The untimed `set8` and `set16` call the hook
-//! too, but they do not call [`Board::sync`] first, as on sfa-definitive's
-//! `main`. The machine keeps no record of its own, because only the game
-//! knows where its quiet point is and when old writes can go.
+//! The writes to replay reach the board through [`Board::after_write`],
+//! which runs after every write, timed or untimed. For an address in
+//! `618000-619fff`, the byte now in `m.shared[(address - 0x61_8000) as
+//! usize >> 1]` is what the sound CPU will see. The board records each such
+//! write as `(next, offset, value)`, where `next` is the slice its sound
+//! CPU will run next: the highest slice the board's own `sync` has run it
+//! up to. A load restarts the sound CPU at its quiet point and, for each
+//! write in order, runs it up to `next` and then applies the write. That
+//! repeats the sound CPU's run exactly, and the test
+//! `a_replay_by_the_next_slice_rule_matches_at_a_frame_edge` checks it.
+//!
+//! `next` is not [`Machine::slice`], the slice of the write's own cycle.
+//! The two differ in two cases:
+//!
+//! - A write stamped on the last whole cycle before a frame end first cuts
+//!   the frame, which runs the sound CPU through the frame's last slice
+//!   (`sync` to 262 for frame 0). The write's own slice is then 261, and
+//!   the second `sync`, to 261, is lower than the first and runs nothing.
+//!   A frame end falls on a fifth of a cycle, so this can happen in four
+//!   frames of every five.
+//! - The untimed `set8`, `set16` and `set32` call the hook but not
+//!   [`Board::sync`], as on sfa-definitive's `main`, so their own slice
+//!   can be far ahead of the sound CPU.
+//!
+//! The hook gets only the write's address. A byte write to the even half
+//! of a shared word stores nothing but arrives with the same address as a
+//! word write. Recording the byte now in shared RAM is still right: on
+//! replay it writes the value already there.
+//!
+//! `m.shared` is a public field, so a game can change it without the hook
+//! seeing it, as the stand-in bytes at power-on do, and the sound CPU
+//! writes to it as well. A save therefore also holds shared RAM as it stood
+//! at the quiet point. The machine keeps no record of its own, because only
+//! the game knows where its quiet point is and when old writes can go.
 //!
 //! Every field of the machine is a value: vectors, arrays, numbers, a plain
 //! `fn` pointer, the queued inputs and the finished frames. `Machine<B>` is

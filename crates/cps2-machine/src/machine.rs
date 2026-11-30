@@ -85,7 +85,11 @@ pub trait Board: Sized {
     type Frame;
 
     /// Run whatever else shares the bus up to `slice`. Called before the
-    /// main CPU touches the shared RAM and before a frame is cut.
+    /// main CPU touches the shared RAM and before a frame is cut. `slice`
+    /// can be lower than in an earlier call: a write on the last cycle
+    /// before a frame end first cuts the frame, which syncs to the frame's
+    /// last slice boundary (262 for frame 0), and then syncs again to the
+    /// write's own slice (261).
     fn sync(_m: &mut Machine<Self>, _slice: u64) {}
 
     /// Whether the frame now ending may be cut.
@@ -105,8 +109,10 @@ pub trait Board: Sized {
 
     /// After any write, timed or untimed. `m.clock` is still the cycle the
     /// write is stamped with. A game that will restart its sound CPU at a
-    /// quiet point records its shared RAM writes here (see the crate's
-    /// documentation on ADR 0003).
+    /// quiet point records its shared RAM writes here, against the slice its
+    /// sound CPU will run next. That comes from the board's own `sync`
+    /// calls, not from [`Machine::slice`]: the crate's documentation on
+    /// ADR 0003 gives the rule and the two cases where they differ.
     fn after_write(_m: &mut Machine<Self>, _address: u32) {}
 }
 
@@ -685,10 +691,32 @@ mod tests {
         assert_eq!(m.read16(0x80_4000), 0xffff);
     }
 
-    /// Records what ADR 0003's replay needs, through `after_write` alone.
+    /// A stand-in sound CPU that runs one slice at a time and notes what it
+    /// sees in the first two bytes of shared RAM on each slice.
+    #[derive(Clone, Default, Debug, PartialEq)]
+    struct Sound {
+        /// The slice it runs next.
+        next: u64,
+        seen: Vec<(u64, u8, u8)>,
+    }
+
+    impl Sound {
+        fn run_to(&mut self, slice: u64, shared: &[u8]) {
+            while self.next < slice {
+                self.seen.push((self.next, shared[0], shared[1]));
+                self.next += 1;
+            }
+        }
+    }
+
+    /// Records the main CPU's shared RAM writes by ADR 0003's rule: against
+    /// the slice the sound CPU runs next, which only its own sync calls
+    /// tell it.
     #[derive(Clone, Default)]
     struct Recorder {
-        writes: Vec<(u64, usize, u8)>,
+        sound: Sound,
+        /// `(slice the sound CPU runs next, Machine::slice(), offset, value)`.
+        writes: Vec<(u64, u64, usize, u8)>,
         synced_to: Vec<u64>,
     }
 
@@ -696,6 +724,7 @@ mod tests {
         type Frame = u64;
         fn sync(m: &mut Machine<Self>, slice: u64) {
             m.board.synced_to.push(slice);
+            m.board.sound.run_to(slice, &m.shared);
         }
         fn capture(m: &mut Machine<Self>) -> u64 {
             m.frames_cut()
@@ -703,40 +732,142 @@ mod tests {
         fn after_write(m: &mut Machine<Self>, address: u32) {
             if (0x61_8000..=0x61_9fff).contains(&address) {
                 let offset = ((address - 0x61_8000) >> 1) as usize;
-                let slice = m.slice();
-                m.board.writes.push((slice, offset, m.shared[offset]));
+                let (next, slice) = (m.board.sound.next, m.slice());
+                m.board.writes.push((next, slice, offset, m.shared[offset]));
             }
         }
     }
 
+    fn recorder() -> Machine<Recorder> {
+        Machine::new(Vec::new(), Vec::new(), Recorder::default())
+    }
+
     #[test]
-    fn after_write_sees_each_shared_ram_write_with_its_slice_and_value() {
-        let mut m = Machine::new(Vec::new(), Vec::new(), Recorder::default());
-        m.clock = 10_000;
-        m.write8(0x61_9fff, 0x88);
-        m.write16(0x61_8010, 0x1234);
-        m.clock = 20_000;
-        m.write8(0x61_8021, 0x55);
-        // The even byte of a shared word is not shared RAM: the record holds
-        // what is already there, so replaying it changes nothing.
-        m.write8(0x61_8020, 0x99);
-        let slice = |clock: u64| clock * 1310 / CYCLES_PER_5_FRAMES;
+    fn a_replay_by_the_next_slice_rule_matches_at_a_frame_edge() {
+        let mut m = recorder();
+        // Frame 0 ends at 197,862.4. A write stamped 197,862 belongs to frame
+        // 1, so it cuts frame 0 first, which runs the sound CPU through slice
+        // 261, and then syncs to the write's own slice, 261.
+        m.clock = 197_862;
+        m.write16(0x61_8000, 0x0011);
+        assert_eq!(m.board.synced_to, vec![262, 261]);
+        // An untimed write does not sync, so it lands far ahead of the sound
+        // CPU, which still runs slice 262 next.
+        m.clock = 297_862;
+        m.set8(0x61_8003, 0x22);
+        // A byte write to the even half of a word reaches after_write with
+        // the same address a word write would, and stores nothing.
+        m.clock = 300_000;
+        m.write8(0x61_8000, 0x99);
+        m.clock = 350_000;
+        m.write8(0x61_8001, 0x33);
+        // Run the sound CPU to the end of frame 2.
+        m.clock = 3 * 197_863;
+        assert!(m.has_frame());
+
         assert_eq!(
             m.board.writes,
-            vec![
-                (slice(10_000), 0xfff, 0x88),
-                (slice(10_004), 0x008, 0x34),
-                (slice(20_000), 0x010, 0x55),
-                (slice(20_004), 0x010, 0x55),
+            vec![(262, 261, 0, 0x11), (262, 394, 1, 0x22), (397, 397, 0, 0x11), (463, 463, 0, 0x33)]
+        );
+        // Restart the sound CPU at its quiet point (power-on here) and replay
+        // the writes against the slice it ran next. It sees exactly what it
+        // saw the first time.
+        let (mut sound, mut shared) = (Sound::default(), vec![0u8; 0x1000]);
+        for &(next, _, offset, value) in &m.board.writes {
+            sound.run_to(next, &shared);
+            shared[offset] = value;
+        }
+        sound.run_to(m.board.sound.next, &shared);
+        assert_eq!(sound, m.board.sound);
+        assert_eq!(&shared[..2], &m.shared[..2]);
+
+        // Replaying against Machine::slice() instead gets the frame edge
+        // wrong: the sound CPU would see 0x11 one slice early, in slice 261.
+        let (mut wrong, mut shared) = (Sound::default(), vec![0u8; 0x1000]);
+        for &(_, slice, offset, value) in &m.board.writes {
+            wrong.run_to(slice, &shared);
+            shared[offset] = value;
+        }
+        wrong.run_to(m.board.sound.next, &shared);
+        assert_ne!(wrong, m.board.sound);
+    }
+
+    /// Notes every hook call, and refuses a cut while `hold` is set.
+    #[derive(Default)]
+    struct Log {
+        calls: Vec<String>,
+        hold: bool,
+    }
+
+    impl Board for Log {
+        type Frame = u64;
+        fn sync(m: &mut Machine<Self>, slice: u64) {
+            m.board.calls.push(format!("sync {slice}"));
+        }
+        fn can_cut(m: &Machine<Self>) -> bool {
+            !m.board.hold
+        }
+        fn capture(m: &mut Machine<Self>) -> u64 {
+            m.board.calls.push("capture".into());
+            m.frames_cut()
+        }
+        fn after_cut(m: &mut Machine<Self>) {
+            m.board.calls.push("after_cut".into());
+        }
+        fn sound_reset(m: &mut Machine<Self>, released: bool) {
+            m.board.calls.push(format!("sound_reset {released}"));
+        }
+        fn after_write(m: &mut Machine<Self>, address: u32) {
+            m.board.calls.push(format!("after_write {address:06x}"));
+        }
+    }
+
+    #[test]
+    fn a_cut_calls_sync_then_capture_then_after_cut_before_the_write() {
+        let mut m = Machine::new(Vec::new(), Vec::new(), Log::default());
+        m.clock = 197_862;
+        m.write16(0xff_0000, 1);
+        assert_eq!(m.board.calls, ["sync 262", "capture", "after_cut", "after_write ff0000"]);
+        assert_eq!(m.take_frame(), Some(0));
+    }
+
+    #[test]
+    fn a_frame_the_board_cannot_finish_is_not_cut() {
+        let mut m = Machine::new(Vec::new(), Vec::new(), Log { hold: true, ..Log::default() });
+        m.clock = 197_862;
+        m.write16(0xff_0000, 1);
+        assert_eq!(m.board.calls, ["sync 262", "after_write ff0000"]);
+        assert!(!m.has_frame());
+        assert_eq!(m.frames_cut(), 0);
+        // Once the board can finish it, the frame is cut.
+        m.board.hold = false;
+        assert_eq!(m.take_frame(), Some(0));
+    }
+
+    #[test]
+    fn sound_reset_fires_when_bit_3_of_804041_changes() {
+        let mut m = Machine::new(Vec::new(), Vec::new(), Log::default());
+        m.write8(0x80_4041, 0x08);
+        m.write8(0x80_4041, 0x0c);
+        m.write8(0x80_4041, 0x04);
+        m.write16(0x80_4040, 0x0008);
+        assert_eq!(
+            m.board.calls,
+            [
+                "sound_reset true",
+                "after_write 804041",
+                "after_write 804041",
+                "sound_reset false",
+                "after_write 804041",
+                "sound_reset true",
+                "after_write 804040",
             ]
         );
-        // Each shared access synced the other CPU to its own slice first.
-        assert_eq!(m.board.synced_to, vec![slice(10_000), slice(10_004), slice(20_000), slice(20_004)]);
     }
 
     #[test]
     fn a_clone_carries_on_exactly_as_the_original() {
-        let mut m = Machine::new(Vec::new(), Vec::new(), Recorder::default());
+        let mut m = recorder();
         m.schedule_inputs(vec![InputChange { frame: 2, port: 1, mask: 0x0001, pressed: true }]);
         m.interrupt_handler = Some(|m: &mut Machine<Recorder>| m.write16(0xff_0000, 0x0001));
         m.mask = 0;
@@ -745,18 +876,23 @@ mod tests {
         m.write16(0x61_8000, 0x0042);
         let mut copy = m.clone();
         for machine in [&mut m, &mut copy] {
+            assert_eq!(machine.get16(0xff_0000), 0);
             machine.clock = 3 * 197_863;
             machine.last_bus = machine.clock - 4;
             machine.boundary();
-            machine.write16(0x61_8003, 0x0007);
+            // The interrupt handler ran on this copy.
+            assert_eq!(machine.get16(0xff_0000), 1);
+            machine.write16(0x61_8002, 0x0007);
             machine.read16(0x80_4010);
         }
         assert_eq!(m.clock, copy.clock);
         assert_eq!(m.inputs, copy.inputs);
+        assert_eq!(m.inputs[1], 0xfffe);
         assert_eq!(m.work, copy.work);
         assert_eq!(m.shared, copy.shared);
         assert_eq!(m.board.writes, copy.board.writes);
         assert_eq!(m.board.synced_to, copy.board.synced_to);
+        assert_eq!(m.board.sound, copy.board.sound);
         let frames = |m: &mut Machine<Recorder>| std::iter::from_fn(|| m.take_frame()).collect::<Vec<_>>();
         assert_eq!(frames(&mut m), frames(&mut copy));
     }

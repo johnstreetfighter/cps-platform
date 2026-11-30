@@ -173,10 +173,10 @@ impl Eeprom {
             State::Idle => true,
             State::WaitForStart => now >= self.busy_until,
             State::Reading => self.data_out,
-            // MAME's bus log shows DO high while a command is clocked in,
-            // while write data is clocked in and after a command completes.
-            // A poll can enter Command on the first clock after busy ends
-            // while DI is still high.
+            // MAME's 93Cxx model pulls DO high in command, write-data
+            // and completed states, and MAME's bus log is consistent with
+            // that. A poll can enter Command on the first clock after busy
+            // ends while DI is still high.
             _ => true,
         }
     }

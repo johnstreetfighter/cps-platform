@@ -25,7 +25,7 @@ Each section records:
 - Origin: moved from sfa-definitive, at commit `ae2f8a9`, the head of sfa-definitive#131.
   - `machine.rs` is the generic part of `crates/sfa-engine/src/machine.rs`: the `Board` trait, the machine and its impl, and `BusEvent`. `SfaBoard`, `SfaMachine`, `REGIONS` and the masks stay in sfa-definitive.
   - `ops.rs`, `bcd.rs` and `eeprom.rs` come from `crates/sfa-engine/src/ops.rs` and `crates/sfa-engine/src/eeprom.rs`.
-  - Seven more forms come from `crates/cps2-machine/src/ops.rs` at sfa-definitive's tag `archive/cps-platform-cps2-machine` (`9e3daf6`). Six were first found in `ssf2xj`'s start-up code (`guard_btst`, `move_w_imm_postinc`, `ori_l_imm`, `long_reg_op`, `cmp_b_disp`, `lea_abs_short`); the seventh is `set_sr`.
+  - Two more forms come from `crates/cps2-machine/src/ops.rs` at sfa-definitive's tag `archive/cps-platform-cps2-machine` (`9e3daf6`): `guard_btst`, first found in `ssf2xj`'s power-on code, and `set_sr`. The tag's other five `ssf2xj` power-on forms cost the same as forms already in sfa-definitive's `ops.rs`, so they were not taken, and `ops.rs` names the form each of those instructions uses.
   - The projects' own account made every commit to these files.
 - Source compared: MAME at tag `mame0289` (github.com/mamedev/mame), fetched and read on 2026-11-30. Paths read:
   - `src/devices/machine/eepromser.cpp`, `eepromser.h`, `eeprom.cpp`, `eeprom.h`.

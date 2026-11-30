@@ -1133,64 +1133,40 @@ pub fn pea_disp<B: Board>(m: &mut Machine<B>, value: u32) {
 
 /// The mode and mask a status register sets, as `rte` restores them or a
 /// trap handler's rewritten frame hands them back. The condition codes are
-/// left to the caller, which keeps the flags it needs.
+/// left to the caller, which keeps the flags it needs. It spends no
+/// cycles, which is what sets it apart from [`move_to_sr`].
 pub fn set_sr<B: Board>(m: &mut Machine<B>, sr: u16) {
     m.mask = ((sr >> 8) & 7) as u8;
     m.set_supervisor(sr & 0x2000 != 0);
 }
 
-// --- Forms first found in ssf2xj's start-up code ----------------------------
+// --- Forms first found in ssf2xj's power-on code ----------------------------
 //
-// sf2-definitive's `tests/power_on.rs` checks each against MAME's bus log:
-// the total cost, and the cycle each data access lands on. None of them has
-// met the interrupt yet, so the order of fetches and internal periods in a
-// form with no data access is not confirmed.
+// sf2-definitive's power-on slice (`boot.rs`) first used these instructions,
+// and its `tests/power_on.rs` checks each against MAME's bus log: the total
+// cost, and the cycle each data access lands on. None of them has met the
+// interrupt yet, so the order of fetches and internal periods in a form with
+// no data access is not confirmed. Most of them cost the same, in the same
+// order, as a form above, so they use that form:
+//
+// - `move.w #imm,(An)+` is `mv_w(Imm, Ind)`, 12 cycles: fetch, write, fetch.
+//   The caller steps the address register.
+// - `ori.l #imm,Dn` is `adda_l_imm`, 16 cycles: three fetches, two periods.
+// - `adda.l Dn,An`, `addq.l #n,An` and `subq.l #n,An` are `subq_l`,
+//   8 cycles: a fetch, two periods.
+// - `cmp.b (d16,An),Dn` is `read_b_disp`, 12 cycles: fetch, read, fetch.
+// - `lea (xxx).W,An` is `lea_disp`, 8 cycles: two fetches.
+//
+// `btst #n,(xxx).W` with its operand in the ROM keeps a form of its own,
+// `guard_btst`. No form above is four fetches and nothing else.
+// `rd_b(Disp(address), true)` costs the same, but it needs the operand's
+// address and reads the ROM byte.
 
 /// `btst #n,(xxx).W` (16 cycles) with its operand in the ROM. The read is
 /// not in MAME's bus log, so it is counted with the fetches.
 pub fn guard_btst<B: Board>(m: &mut Machine<B>) {
     m.boundary();
     m.fetch(4);
-}
-
-/// `move.w #imm,(An)+` (12 cycles): the immediate's fetch, the write, then
-/// the prefetch. The bus log stamps the write 4 cycles into the form.
-pub fn move_w_imm_postinc<B: Board>(m: &mut Machine<B>, a: &mut u32, value: u16) {
-    m.boundary();
-    m.fetch(1);
-    m.write16(*a, value);
-    *a += 2;
-    m.fetch(1);
-}
-
-/// `ori.l #imm,Dn` (16 cycles).
-pub fn ori_l_imm<B: Board>(m: &mut Machine<B>) {
-    m.boundary();
-    m.fetch(3);
-    m.idle(2);
-}
-
-/// `adda.l Dn,An`, `addq.l #n,An`, `subq.l #n,An` (8 cycles).
-pub fn long_reg_op<B: Board>(m: &mut Machine<B>) {
-    m.boundary();
-    m.fetch(1);
-    m.idle(2);
-}
-
-/// `cmp.b (d16,An),Dn` (12 cycles): the displacement's fetch, the read,
-/// then the prefetch. The bus log stamps the read 4 cycles into the form.
-pub fn cmp_b_disp<B: Board>(m: &mut Machine<B>, address: u32) -> u8 {
-    m.boundary();
-    m.fetch(1);
-    let value = m.read8(address);
-    m.fetch(1);
-    value
-}
-
-/// `lea (xxx).W,An` (8 cycles).
-pub fn lea_abs_short<B: Board>(m: &mut Machine<B>) {
-    m.boundary();
-    m.fetch(2);
 }
 
 #[cfg(test)]
@@ -1284,28 +1260,157 @@ mod tests {
         assert_eq!(pc_word(&m, 0x80, 0x00_0772), Err(0x00_0772));
     }
 
-    #[test]
-    fn the_start_up_forms_land_their_accesses_where_the_bus_log_has_them() {
+    /// One access, as `(cycle into the form, word address, read, data)`.
+    type Access = (u64, u32, bool, u16);
+
+    /// Run one form on a fresh bare board and return its length, where its
+    /// last bus cycle began (both counted from its start), and its accesses.
+    fn run(form: impl FnOnce(&mut Machine<Bare>)) -> (u64, u64, Vec<Access>) {
         let mut m = machine(0);
+        m.set32(0xff_1000, 0x1122_3344);
         m.bus_trace = Some(Vec::new());
         let start = m.clock;
-        let mut a = 0xff_1000;
-        move_w_imm_postinc(&mut m, &mut a, 0xabcd);
-        assert_eq!((a, m.clock), (0xff_1002, start + 12));
-        assert_eq!(cmp_b_disp(&mut m, 0xff_1001), 0xcd);
-        assert_eq!(m.clock, start + 24);
+        form(&mut m);
         let trace = m.bus_trace.take().unwrap();
+        let accesses = trace.iter().map(|e| (e.clock - start, e.address, e.read, e.data)).collect();
+        (m.clock - start, m.last_bus - start, accesses)
+    }
+
+    #[test]
+    fn the_start_up_movers_cost_and_order_as_the_comment_says() {
+        // `move.w #imm,(An)`: fetch, write, fetch.
         assert_eq!(
-            trace.iter().map(|e| (e.clock, e.address, e.read)).collect::<Vec<_>>(),
-            vec![(start + 4, 0xff_1000, false), (start + 16, 0xff_1000, true)]
+            run(|m| {
+                mv_w(m, Ea::Imm(0x2600), Ea::Ind(0xff_2000));
+            }),
+            (12, 8, vec![(4, 0xff_2000, false, 0x2600)])
         );
-        type Form = fn(&mut Machine<Bare>);
-        let forms: [(Form, u64); 4] = [(guard_btst, 16), (ori_l_imm, 16), (long_reg_op, 8), (lea_abs_short, 8)];
-        for (form, cycles) in forms {
-            let before = m.clock;
-            form(&mut m);
-            assert_eq!(m.clock, before + cycles);
+        // `move.l #imm,(An)+`: two fetches, two writes, a fetch.
+        assert_eq!(
+            run(|m| {
+                mv_l(m, Ea::Imm(0xaabb_ccdd), Ea::Ind(0xff_2000));
+            }),
+            (20, 16, vec![(8, 0xff_2000, false, 0xaabb), (12, 0xff_2002, false, 0xccdd)])
+        );
+        // `move.l (An)+,(d16,An)`: two reads, a fetch, two writes, a fetch.
+        assert_eq!(
+            run(|m| {
+                mv_l(m, Ea::Ind(0xff_1000), Ea::Disp(0xff_2000));
+            }),
+            (
+                24,
+                20,
+                vec![
+                    (0, 0xff_1000, true, 0x1122),
+                    (4, 0xff_1002, true, 0x3344),
+                    (12, 0xff_2000, false, 0x1122),
+                    (16, 0xff_2002, false, 0x3344),
+                ]
+            )
+        );
+        // `move.l (An)+,(An)+`: two reads, two writes, a fetch.
+        assert_eq!(
+            run(|m| {
+                mv_l(m, Ea::Ind(0xff_1000), Ea::Ind(0xff_2000));
+            }),
+            (
+                20,
+                16,
+                vec![
+                    (0, 0xff_1000, true, 0x1122),
+                    (4, 0xff_1002, true, 0x3344),
+                    (8, 0xff_2000, false, 0x1122),
+                    (12, 0xff_2002, false, 0x3344),
+                ]
+            )
+        );
+        // `move.l (An)+,-(An)`: two reads, the prefetch, then the low word
+        // written before the high word.
+        assert_eq!(
+            run(|m| {
+                mv_l(m, Ea::Ind(0xff_1000), Ea::PreDec(0xff_2000));
+            }),
+            (
+                20,
+                16,
+                vec![
+                    (0, 0xff_1000, true, 0x1122),
+                    (4, 0xff_1002, true, 0x3344),
+                    (12, 0xff_2002, false, 0x3344),
+                    (16, 0xff_2000, false, 0x1122),
+                ]
+            )
+        );
+        // `move.b (xxx).L,Dn`: two fetches, a read, a fetch.
+        assert_eq!(
+            run(|m| {
+                assert_eq!(mv_b(m, Ea::Abs(0xff_1001), Ea::Reg(0)), 0x22);
+            }),
+            (16, 12, vec![(8, 0xff_1000, true, 0x0022)])
+        );
+    }
+
+    #[test]
+    fn the_power_on_instructions_cost_the_same_as_the_forms_they_use() {
+        // Each pair is the form the archived crate had, written out, and the
+        // form the comment block maps the instruction to.
+        type Form = Box<dyn Fn(&mut Machine<Bare>)>;
+        let pairs: [(&str, Form, Form); 5] = [
+            (
+                "move.w #imm,(An)+",
+                Box::new(|m| {
+                    m.boundary();
+                    m.fetch(1);
+                    m.write16(0xff_2000, 0xabcd);
+                    m.fetch(1);
+                }),
+                Box::new(|m| {
+                    mv_w(m, Ea::Imm(0xabcd), Ea::Ind(0xff_2000));
+                }),
+            ),
+            (
+                "ori.l #imm,Dn",
+                Box::new(|m| {
+                    m.boundary();
+                    m.fetch(3);
+                    m.idle(2);
+                }),
+                Box::new(adda_l_imm),
+            ),
+            (
+                "adda.l Dn,An",
+                Box::new(|m| {
+                    m.boundary();
+                    m.fetch(1);
+                    m.idle(2);
+                }),
+                Box::new(subq_l),
+            ),
+            (
+                "cmp.b (d16,An),Dn",
+                Box::new(|m| {
+                    m.boundary();
+                    m.fetch(1);
+                    m.read8(0xff_1001);
+                    m.fetch(1);
+                }),
+                Box::new(|m| {
+                    assert_eq!(read_b_disp(m, 0xff_1001), 0x22);
+                }),
+            ),
+            (
+                "lea (xxx).W,An",
+                Box::new(|m| {
+                    m.boundary();
+                    m.fetch(2);
+                }),
+                Box::new(lea_disp),
+            ),
+        ];
+        for (name, archived, form) in pairs {
+            assert_eq!(run(archived), run(form), "{name}");
         }
+        assert_eq!(run(guard_btst), (16, 12, vec![]));
     }
 
     #[test]
