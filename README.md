@@ -13,7 +13,13 @@ This repository holds no game data and no translated game code. It contains no R
 
 The line between this repository and a game runs along ROM addresses. Code that describes how the hardware behaves belongs here; anything keyed by one game's ROM addresses stays with that game. The founding decision is [ADR 0001](docs/adr/0001-one-shared-platform.md).
 
-There are no crates yet. They arrive one at a time, each after its provenance check ([PROVENANCE.md](PROVENANCE.md)).
+Crates arrive one at a time, each after its provenance check ([PROVENANCE.md](PROVENANCE.md)).
+
+## Crates
+
+- `cps2-machine`: the CPS-2 board as a translated 68000 program sees it. It has the memory map and bus timing, the frame cut, the level 2 interrupt, the cost of each 68000 instruction form in bus order, and the 93C46 EEPROM. A game attaches its own state, such as its sound program and capture regions, through the `Board` trait. Its licence is `(MIT OR Apache-2.0) AND BSD-3-Clause`, because `bcd.rs` is adapted from MAME and keeps MAME's BSD-3-Clause notice. The design is [docs/design/2026-11-30-cps2-machine-split-design.md](docs/design/2026-11-30-cps2-machine-split-design.md).
+
+Build and test them with `cargo test` and `cargo clippy --all-targets -- -D warnings` at the repository root.
 
 ## Checking a candidate against every game
 
