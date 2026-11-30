@@ -15,6 +15,18 @@ The line between this repository and a game runs along ROM addresses. Code that 
 
 There are no crates yet. They arrive one at a time, each after its provenance check ([PROVENANCE.md](PROVENANCE.md)).
 
+## Checking a candidate against every game
+
+Before any game moves its pin, run the every-game check on the candidate commit ([ADR 0001](docs/adr/0001-one-shared-platform.md), decision 4):
+
+```sh
+python tools/every_game_check.py <commit-or-checkout>
+```
+
+For each game it points the game's `cps-platform` dependency at the candidate, builds the game, runs the game's own tests, and reports passed, failed or skipped. It exits 1 if any game fails. A game that doesn't use the platform yet is built unchanged and its tests still run.
+
+sf1-port's whole suite takes about 45 minutes and doesn't split into fast and long tests, so by default it runs only what a platform change can reach: a build check, its serial pass (`sf-host` and `sf-relay`), and the remaining `sf-compare`, `sf-host` and `sf-relay` tests. `--full` runs its whole suite (the parallel and serial passes), and so does every other game's. The script picks the full suite for a game on its own when the candidate changes a platform crate that game pins (the host or the relay, once they move here), and the report says why. sf2-definitive and sfa-definitive have one suite each, so they always run it in full. The games are looked for in folders beside this one; `--game NAME=PATH`, `CPS_GAME_<NAME>` or a gitignored `every-game.local.json` say otherwise. A game's dump is local: without it the tests that read it skip themselves, the report says so, and `--require-dumps` makes that a failure. The script's own tests (`python -m unittest -q tests.test_every_game_check`) use throwaway fixtures, including a candidate that breaks a crate's API and must fail.
+
 ## Keeping the history clean
 
 Every commit and every push runs `tools/publication_gate.py` through the hooks in `.githooks/`. It refuses:
