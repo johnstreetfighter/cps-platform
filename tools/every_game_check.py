@@ -16,6 +16,12 @@ working tree). For each game the script
 2. runs the game's own stages (a build check, then its tests);
 3. reports passed, failed or skipped per game, and exits 1 on any failure.
 
+Each game runs its default stages. sf1-port's whole suite takes about 45
+minutes, so by default it runs only what a platform change can reach (its host,
+relay and comparison harness). `--full` runs every game's whole suite, and the
+script chooses full for a game on its own when the candidate changes a platform
+crate that game pins; the report says so.
+
 Where the games are: sibling folders of this repository by default. Override
 with `--game NAME=PATH`, the environment variable CPS_GAME_<NAME> (NAME in
 capitals, '-' as '_', e.g. CPS_GAME_SF1_PORT), or a gitignored
@@ -62,7 +68,8 @@ class Stage:
 @dataclass(frozen=True)
 class Game:
     name: str
-    stages: tuple[Stage, ...]
+    stages: tuple[Stage, ...]  # the default run
+    full_stages: tuple[Stage, ...] | None = None  # the whole suite, when stages is a subset
     dump_env: tuple[str, ...] = ()  # environment variables naming the dump folder
     dump_paths: tuple[str, ...] = ()  # paths inside the game checkout
     python_stage_env: dict = field(default_factory=dict, hash=False)
@@ -75,7 +82,19 @@ class Game:
 GAMES: dict[str, Game] = {
     "sf1-port": Game(
         "sf1-port",
+        # Fast: only what a platform change can reach. sf1-port uses the platform
+        # through its host, relay and comparison harness (sf-host, sf-relay,
+        # sf-compare). Its engine tests take about 45 minutes and don't touch them.
         (
+            Stage("build", ("cargo", "check", "--workspace", "--all-targets")),
+            Stage("tests (serial pass: sf-host, sf-relay)", ("cargo", "suite-serial")),
+            Stage(
+                "tests (sf-compare, sf-host, sf-relay, rest)",
+                ("cargo", "nextest", "run", "--cargo-profile", "suite", "-p", "sf-compare", "-p", "sf-host", "-p", "sf-relay",
+                 "--no-fail-fast", "--build-jobs", "4"),
+            ),
+        ),
+        full_stages=(
             Stage("build", ("cargo", "check", "--workspace", "--all-targets")),
             Stage("tests (parallel pass)", ("cargo", "suite-parallel")),
             Stage("tests (serial pass)", ("cargo", "suite-serial")),
@@ -146,6 +165,49 @@ def platform_urls(game_dir: Path, pattern: re.Pattern = PLATFORM_URL) -> list[st
     return urls
 
 
+def pinned_platform_crates(game_dir: Path, pattern: re.Pattern = PLATFORM_URL) -> dict[str, str | None]:
+    """Platform crates the game's manifests depend on: package name -> pinned rev (or None)."""
+    pinned: dict[str, str | None] = {}
+    skip = {".git", "node_modules"}
+    for root, dirs, files in os.walk(game_dir):
+        dirs[:] = [d for d in dirs if d not in skip and not d.startswith("target")]
+        if "Cargo.toml" not in files:
+            continue
+        try:
+            doc = tomllib.loads((Path(root) / "Cargo.toml").read_text(encoding="utf-8"))
+        except (tomllib.TOMLDecodeError, OSError):
+            continue
+        tables = [doc.get(k, {}) for k in ("dependencies", "dev-dependencies", "build-dependencies")]
+        tables.append(doc.get("workspace", {}).get("dependencies", {}))
+        for target in doc.get("target", {}).values():
+            tables += [target.get(k, {}) for k in ("dependencies", "dev-dependencies", "build-dependencies")]
+        for table in tables:
+            for key, spec in table.items():
+                if isinstance(spec, dict) and isinstance(spec.get("git"), str) and pattern.search(spec["git"]):
+                    pinned[spec.get("package", key)] = spec.get("rev")
+    return pinned
+
+
+def candidate_changes_pin(rev: str | None, sha: str | None, repo: Path = REPO) -> bool:
+    """True unless the candidate is known to leave the code under crates/ as it was at the pinned rev."""
+    if not rev or not sha:
+        return True
+    out = subprocess.run(["git", "diff", "--quiet", rev, sha, "--", "crates", "Cargo.toml", "Cargo.lock"], cwd=repo)
+    return out.returncode != 0
+
+
+def choose_mode(game: Game, full: bool, pinned: dict[str, str | None], sha: str | None, repo: Path = REPO) -> tuple[str, str]:
+    """('fast' | 'full', why). Games without a separate full suite are always 'full'."""
+    if game.full_stages is None:
+        return "full", ""
+    if full:
+        return "full", "--full"
+    changed = [name for name, rev in sorted(pinned.items()) if candidate_changes_pin(rev, sha, repo)]
+    if changed:
+        return "full", "the candidate changes " + ", ".join(changed) + ", which the game pins"
+    return "fast", ""
+
+
 def patch_args(urls: list[str], crates: dict[str, Path]) -> list[str]:
     args: list[str] = []
     for url in urls:
@@ -183,6 +245,8 @@ class GameResult:
     dump: str = ""
     stages: list[StageResult] = field(default_factory=list)
     note: str = ""
+    mode: str = "full"
+    mode_why: str = ""
 
 
 def run_stage(stage: Stage, cwd: Path, patches: list[str], log_dir: Path, game: str, timeout: float | None) -> StageResult:
@@ -206,7 +270,8 @@ def run_stage(stage: Stage, cwd: Path, patches: list[str], log_dir: Path, game: 
 
 
 def check_game(game: Game, game_dir: Path, candidate: Path, crates: dict[str, Path], log_dir: Path,
-               require_dumps: bool, timeout: float | None, url_pattern: re.Pattern) -> GameResult:
+               require_dumps: bool, timeout: float | None, url_pattern: re.Pattern,
+               full: bool = False, sha: str | None = None) -> GameResult:
     result = GameResult(game.name, PASSED, game_dir)
     if not (game_dir / "Cargo.toml").is_file() and not (game_dir / "tests").is_dir():
         result.status, result.note = FAILED, f"no checkout at {game_dir.name}/ (give its place with --game, {env_key(game.name)} or {LOCAL_FILE})"
@@ -214,13 +279,15 @@ def check_game(game: Game, game_dir: Path, candidate: Path, crates: dict[str, Pa
     urls = platform_urls(game_dir, url_pattern)
     result.uses_platform = bool(urls)
     patches = patch_args(urls, crates)
+    result.mode, result.mode_why = choose_mode(game, full, pinned_platform_crates(game_dir, url_pattern), sha)
+    stages = game.full_stages if result.mode == "full" and game.full_stages else game.stages
     present, where = dump_present(game, game_dir)
     result.dump = where if present else "absent"
 
     lock = game_dir / "Cargo.lock"
     lock_before = lock.read_bytes() if lock.is_file() else None
     try:
-        for stage in game.stages:
+        for stage in stages:
             if stage.needs_dump and not present:
                 result.stages.append(StageResult(stage.name, SKIPPED, note="no dump"))
                 continue
@@ -248,13 +315,13 @@ def check_game(game: Game, game_dir: Path, candidate: Path, crates: dict[str, Pa
     return result
 
 
-def resolve_candidate(spec: str | None, scratch: Path) -> tuple[Path, str]:
+def resolve_candidate(spec: str | None, scratch: Path) -> tuple[Path, str, str | None]:
     """A checkout folder as given, or a commit of this repository exported to scratch."""
     if spec is None:
-        return REPO, "working tree"
+        return REPO, "working tree", None
     path = Path(spec)
     if path.is_dir():
-        return path.resolve(), str(path.resolve().name)
+        return path.resolve(), str(path.resolve().name), None
     out = subprocess.run(["git", "rev-parse", "--verify", f"{spec}^{{commit}}"], cwd=REPO, capture_output=True, text=True)
     if out.returncode != 0:
         raise SystemExit(f"every-game check: '{spec}' is neither a folder nor a commit of {REPO.name}")
@@ -263,13 +330,15 @@ def resolve_candidate(spec: str | None, scratch: Path) -> tuple[Path, str]:
     target.mkdir()
     archive = subprocess.run(["git", "archive", "--format=tar", sha], cwd=REPO, capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(target)], input=archive, check=True)
-    return target, sha[:12]
+    return target, sha[:12], sha
 
 
 def render(candidate_label: str, results: list[GameResult]) -> str:
     lines = [f"Every-game check for candidate {candidate_label}", ""]
     for r in results:
         lines.append(f"{r.name}: {r.status.upper()}")
+        if r.mode_why or any(g.full_stages for g in [GAMES.get(r.name)] if g):
+            lines.append(f"  run: {r.mode}" + (f" ({r.mode_why})" if r.mode_why else ""))
         lines.append(f"  platform dependency: {'yes' if r.uses_platform else 'none'}; dump: {r.dump or 'n/a'}")
         for s in r.stages:
             extra = f" ({s.note})" if s.note else ""
@@ -287,6 +356,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--game", action="append", default=[], metavar="NAME=PATH", help="where a game's checkout is")
     ap.add_argument("--only", action="append", default=[], metavar="NAME", help="check only this game (repeatable)")
     ap.add_argument("--require-dumps", action="store_true", help="count a missing dump as a failure")
+    ap.add_argument("--full", action="store_true", help="run every game's whole suite (sf1-port's takes about 45 minutes)")
     ap.add_argument("--stage-timeout", type=float, default=None, metavar="SECONDS")
     ap.add_argument("--log-dir", type=Path, default=None, help="where each stage's output goes (default: a temporary folder)")
     ap.add_argument("--json", type=Path, default=None, metavar="FILE", help="also write the report as JSON")
@@ -307,12 +377,12 @@ def main(argv: list[str]) -> int:
 
     with tempfile.TemporaryDirectory(prefix="every-game-") as tmp:
         scratch = Path(tmp)
-        candidate, label = resolve_candidate(args.candidate, scratch)
+        candidate, label, sha = resolve_candidate(args.candidate, scratch)
         crates = crate_names(candidate)
         log_dir = args.log_dir or scratch / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         places = game_locations(overrides)
-        results = [check_game(GAMES[n], places[n], candidate, crates, log_dir, args.require_dumps, args.stage_timeout, url_pattern)
+        results = [check_game(GAMES[n], places[n], candidate, crates, log_dir, args.require_dumps, args.stage_timeout, url_pattern, args.full, sha)
                    for n in names]
         report = render(label, results)
         print(report)
@@ -323,7 +393,7 @@ def main(argv: list[str]) -> int:
                     print(f"\n--- {r.name}: {s.name}, last lines of its output ---\n" + "\n".join(tail))
         if args.json:
             args.json.write_text(json.dumps([{
-                "game": r.name, "status": r.status, "uses_platform": r.uses_platform, "dump": r.dump, "note": r.note,
+                "game": r.name, "status": r.status, "mode": r.mode, "mode_why": r.mode_why, "uses_platform": r.uses_platform, "dump": r.dump, "note": r.note,
                 "stages": [{"name": s.name, "status": s.status, "seconds": round(s.seconds, 1), "note": s.note} for s in r.stages],
             } for r in results], indent=2), encoding="utf-8")
         if args.log_dir is None and any(r.status == FAILED for r in results):

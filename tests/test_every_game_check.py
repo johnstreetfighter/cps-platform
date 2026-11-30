@@ -202,11 +202,27 @@ class EveryGameCheck(unittest.TestCase):
             self.assertEqual(code, expected, out.getvalue())
             self.assertIn("Result: " + ("PASSED" if expected == 0 else "FAILED"), out.getvalue())
 
+    def test_a_game_with_a_fast_subset_goes_full_when_the_candidate_changes_what_it_pins(self) -> None:
+        game = egc.Game("g", (egc.Stage("fast", ("cargo", "check")),), full_stages=(egc.Stage("all", ("cargo", "test")),))
+        pins = egc.pinned_platform_crates(self.game_dir)
+        self.assertEqual(pins, {"fixture-hw": self.pinned})
+        mode = lambda full, pinned, sha: egc.choose_mode(game, full, pinned, sha, self.platform)[0]  # noqa: E731
+        self.assertEqual(mode(False, {}, self.good), "fast")  # no pinned platform crate
+        self.assertEqual(mode(False, pins, self.pinned), "fast")  # candidate is the pinned code
+        self.assertEqual(mode(False, pins, self.good), "full")  # candidate changes the crate
+        self.assertEqual(mode(False, pins, None), "full")  # can't tell, so be thorough
+        self.assertEqual(mode(True, {}, self.pinned), "full")  # --full
+        self.assertIn("fixture-hw", egc.choose_mode(game, False, pins, self.good, self.platform)[1])
+
+    def test_a_game_with_one_suite_is_always_full(self) -> None:
+        self.assertEqual(egc.choose_mode(self.game(), False, {}, self.good, self.platform), ("full", ""))
+
     def test_a_commit_of_this_repository_is_exported(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            path, label = egc.resolve_candidate("HEAD", Path(tmp))
+            path, label, sha = egc.resolve_candidate("HEAD", Path(tmp))
             self.assertTrue((path / "README.md").is_file())
             self.assertEqual(len(label), 12)
+            self.assertTrue(sha.startswith(label))
 
 
 if __name__ == "__main__":
