@@ -134,7 +134,7 @@ Yes, before #134's sf2-definitive PR, so that PR changes one thing. Since the me
    - **Adapted:** the file gets the BSD-3-Clause header with the copyright holders named in `eepromser.cpp`, as `qsound.rs` and `video.rs` already have, and `PROVENANCE.md` lists it under "Ported code".
 4. The Opus review of the cps-platform PR repeats step 2 on its own before it approves.
 
-`machine.rs` and `ops.rs` get the same check against MAME's 68000 core (`m68kcpu.cpp` and its tables) and CPS-2 driver (`cps2.cpp`). Their comments cite MAME's bus log and memory map rather than its code. Nothing in `cps2-machine` comes from a dump: the ROM vectors and tables are read from the player's dump at run time, and the stand-in bytes stay in each game.
+`machine.rs` and `ops.rs` get the same check against MAME's 68000 core as CPS-2 uses it at `mame0289`, `m68000_device` (`m68000.cpp`, `m68000.h` and `m68000.lst`; not the Musashi core in `m68kcpu.cpp`) and CPS-2 driver (`cps2.cpp`). Their comments cite MAME's bus log and memory map rather than its code. Nothing in `cps2-machine` comes from a dump: the ROM vectors and tables are read from the player's dump at run time, and the stand-in bytes stay in each game.
 
 ## Order of the PRs
 
