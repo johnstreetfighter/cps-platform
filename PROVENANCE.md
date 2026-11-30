@@ -31,7 +31,12 @@ Each section records:
   - `src/devices/machine/eepromser.cpp`, `eepromser.h`, `eeprom.cpp`, `eeprom.h`.
   - `src/devices/cpu/m68000/m68000.cpp`, `m68000.h`, `m68000.lst`, `m68000-head.h`. `m68000-sdf.cpp` and `m68kcpu.cpp` were searched, not read through. CPS-2's 68000 is `m68000_device` in `m68000.cpp`.
   - `src/mame/capcom/cps2.cpp`, `cps1.cpp`, `cps1.h`, `cps1_v.cpp`.
-- `eeprom.rs`: behaviour matched against MAME 0.289's bus log; source compared with `eepromser.cpp` and `eeprom.cpp`; no structure, identifiers or comments taken. Its busy times (1 ms erase, 1.75 ms write) are what MAME's model shows on the bus.
+- `eeprom.rs`: behaviour matched against MAME 0.289's bus log; source compared with `eepromser.cpp` and `eeprom.cpp`; no code, identifiers or comments taken. Its behaviour follows MAME's model:
+  - its six states map one to one onto the 93C46 protocol steps that MAME's model also uses;
+  - its busy times (1 ms erase, 1.75 ms write) are MAME's defaults in `eeprom.cpp`;
+  - the comment on DO says it follows what MAME's model does.
+
+  The state machine, its decoding and its names are written differently.
 - `machine.rs`: behaviour matched against MAME 0.289's bus log; source compared with `cps2.cpp`, `cps1.cpp`, `cps1_v.cpp` and `m68000.cpp`; no structure, identifiers or comments taken. The five CPS-A values at power-on are the defaults MAME sets in `cps1_v.cpp`, as its frame 0 dump shows them. They are the baseline's choice, not ROM data.
 - `ops.rs`: behaviour matched against MAME 0.289's bus log; source compared with `m68000.h`, `m68000.cpp` and `m68000.lst`; no structure, identifiers or comments taken.
 - Ported code: `bcd.rs`. It holds `abcd_mem_predec` and `sbcd_mem_predec`. The decimal addition in `abcd_mem_predec` follows `alu_abcd8` in MAME's `src/devices/cpu/m68000/m68000.h` at `mame0289` step for step (BSD-3-Clause, copyright holder Olivier Galibert). The notice is in the file's header.
