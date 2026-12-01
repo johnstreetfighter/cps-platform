@@ -17,7 +17,7 @@ Crates arrive one at a time, each after its provenance check ([PROVENANCE.md](PR
 
 ## Crates
 
-- `cps2-machine`: the CPS-2 board as a translated 68000 program sees it. It has the memory map and bus timing, the frame cut, the level 2 interrupt, the cost of each 68000 instruction form in bus order, and the 93C46 EEPROM. A game attaches its own state, such as its sound program and capture regions, through the `Board` trait. Its licence is `(MIT OR Apache-2.0) AND BSD-3-Clause`, because `bcd.rs` is adapted from MAME and keeps MAME's BSD-3-Clause notice. The design is [docs/design/2026-11-30-cps2-machine-split-design.md](docs/design/2026-11-30-cps2-machine-split-design.md).
+- `cps2-machine`: the CPS-2 board as a translated 68000 program sees it. It has the memory map and bus timing, the frame cut, the level 2 interrupt, the cost of each 68000 instruction form in bus order, and the 93C46 EEPROM. A game attaches its own state, such as its sound program and capture regions, through the `Board` trait. Its licence is `(MIT OR Apache-2.0) AND BSD-3-Clause`, because `bcd.rs` is adapted from MAME and keeps MAME's BSD-3-Clause notice. A game built with it must copy [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) into each of its releases, as clause 2 of that licence requires. The design is [docs/design/2026-11-30-cps2-machine-split-design.md](docs/design/2026-11-30-cps2-machine-split-design.md).
 
 Build and test them with `cargo test` and `cargo clippy --all-targets -- -D warnings` at the repository root.
 
@@ -52,6 +52,6 @@ The list of identifying names lives outside the repository (`~/.config/git/ident
 
 ## Licence
 
-Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT licence](LICENSE-MIT), at your option. Code adapted from other projects keeps its original notices, and [PROVENANCE.md](PROVENANCE.md) lists it.
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT licence](LICENSE-MIT), at your option. Code adapted from other projects keeps its original notices, [PROVENANCE.md](PROVENANCE.md) lists it, and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) holds the notices a game copies into its releases.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work, as defined in the Apache-2.0 licence, shall be dual licensed as above, without any additional terms or conditions.
