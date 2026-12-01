@@ -1,0 +1,8 @@
+[package]
+name = "cps2-machine"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.82"
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+description = "The CPS-2 board as a hand-translated 68000 program sees it: memory, bus and frame timing, the level 2 interrupt, the cost of each 68000 instruction form, and the 93C46 EEPROM"
+publish = false
