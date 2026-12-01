@@ -8,9 +8,8 @@
 //! next slot its turn, and when the task's turn comes again the kernel
 //! returns into it with `rte`.
 //!
-//! A hand translation has no 68000 registers or return addresses to park
-//! (sf2-definitive's ADR 0017, sfa-definitive's ADR 0015 decision 11). So
-//! each task is a Rust function that runs until it yields and returns a
+//! A hand translation has no 68000 registers or return addresses to park,
+//! and both games decided not to reproduce them. So each task is a Rust function that runs until it yields and returns a
 //! [`Yield`] naming where it carries on, in the game's own continuation
 //! type. The kernel keeps that continuation in a [`Tasks`] table until the
 //! slot's next turn.
@@ -75,6 +74,11 @@ impl<R, const N: usize> Tasks<R, N> {
     }
 
     /// Keep where the task in `slot` carries on, and how it parked.
+    ///
+    /// # Panics
+    ///
+    /// If `slot` is not below `N`, as for [`Tasks::take`] and
+    /// [`Tasks::is_parked`].
     pub fn park(&mut self, slot: usize, resume: R, parked: Parked) {
         self.parked[slot] = Some((resume, parked));
     }
@@ -95,7 +99,8 @@ impl<R, const N: usize> Tasks<R, N> {
 pub trait Scheduler<B: Board> {
     /// One step of the loop, as the game cuts it: its top, or one slot's
     /// turn. `Err` carries the original address of code that is not
-    /// translated.
+    /// translated. A step spends cycles or stops the board, or
+    /// [`Scheduler::run_frame`] would never return.
     fn step(&mut self, m: &mut Machine<B>) -> Result<(), u32>;
 
     /// Run the loop until the machine has cut a finished frame, or until
@@ -140,27 +145,43 @@ mod tests {
         assert_eq!(tasks.take(3), None);
     }
 
-    /// A loop that spends four cycles a step.
+    /// A loop that spends four cycles a step. On step `stop_after` it
+    /// spends them and then stops the board, by returning `Err` or, with
+    /// `stop_inside`, by calling `Machine::stop` itself as an interrupt
+    /// handler would.
     struct Spin {
         steps: u64,
         stop_after: Option<u64>,
+        stop_inside: bool,
     }
 
     impl Scheduler<Bare> for Spin {
         fn step(&mut self, m: &mut Machine<Bare>) -> Result<(), u32> {
             self.steps += 1;
-            if self.stop_after == Some(self.steps) {
-                return Err(0x00_1234);
-            }
             short_op(m);
+            if self.stop_after == Some(self.steps) {
+                if self.stop_inside {
+                    m.stop(0x00_5678);
+                } else {
+                    return Err(0x00_1234);
+                }
+            }
             Ok(())
         }
+    }
+
+    /// The number of four-cycle steps that ends frame 0.
+    fn steps_to_first_cut() -> u64 {
+        let mut m = machine(0);
+        let mut spin = Spin { steps: 0, stop_after: None, stop_inside: false };
+        spin.run_frame(&mut m).unwrap();
+        spin.steps
     }
 
     #[test]
     fn run_frame_stops_at_the_frame_cut() {
         let mut m = machine(0);
-        let mut spin = Spin { steps: 0, stop_after: None };
+        let mut spin = Spin { steps: 0, stop_after: None, stop_inside: false };
         assert_eq!(spin.run_frame(&mut m), Ok(()));
         assert!(m.stopped.is_none());
         // Exactly one frame was cut, at the first step past its end.
@@ -172,10 +193,36 @@ mod tests {
     #[test]
     fn run_frame_reports_an_untranslated_step_and_stays_stopped() {
         let mut m = machine(0);
-        let mut spin = Spin { steps: 0, stop_after: Some(10) };
+        let mut spin = Spin { steps: 0, stop_after: Some(10), stop_inside: false };
         assert_eq!(spin.run_frame(&mut m), Err(0x00_1234));
         assert_eq!(m.stopped, Some(0x00_1234));
         assert_eq!(spin.run_frame(&mut m), Err(0x00_1234));
         assert_eq!(spin.steps, 10, "a stopped board runs no further steps");
+    }
+
+    /// A step that cuts a frame and stops the board, either way, ends the
+    /// run with the stop, not with the frame.
+    #[test]
+    fn a_stop_in_the_step_that_cuts_a_frame_wins() {
+        let last = steps_to_first_cut();
+        for stop_inside in [false, true] {
+            let mut m = machine(0);
+            let mut spin = Spin { steps: 0, stop_after: Some(last), stop_inside };
+            let expected = if stop_inside { 0x00_5678 } else { 0x00_1234 };
+            assert_eq!(spin.run_frame(&mut m), Err(expected));
+            assert!(m.has_frame(), "the frame was cut in the stopping step");
+            assert_eq!(spin.steps, last);
+        }
+    }
+
+    /// A stopped board with a finished frame waiting reports the stop.
+    #[test]
+    fn a_stopped_board_with_a_frame_waiting_reports_the_stop() {
+        let mut m = machine(0);
+        let mut spin = Spin { steps: 0, stop_after: None, stop_inside: false };
+        spin.run_frame(&mut m).unwrap();
+        m.stop(0x00_9abc);
+        assert!(m.has_frame());
+        assert_eq!(spin.run_frame(&mut m), Err(0x00_9abc));
     }
 }
