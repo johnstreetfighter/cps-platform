@@ -21,7 +21,7 @@ Each section records:
 
 ## cps2-machine
 
-- Checked: 2026-11-30
+- Checked: 2026-11-30, and again on 2026-12-01 for `tasks.rs`
 - Origin: moved from sfa-definitive, at commit `ae2f8a9`, the head of sfa-definitive#131.
   - `machine.rs` is the generic part of `crates/sfa-engine/src/machine.rs`: the `Board` trait, the machine and its impl, and `BusEvent`. `SfaBoard`, `SfaMachine`, `REGIONS` and the masks stay in sfa-definitive.
   - `ops.rs`, `bcd.rs` and `eeprom.rs` come from `crates/sfa-engine/src/ops.rs` and `crates/sfa-engine/src/eeprom.rs`.
@@ -38,6 +38,7 @@ Each section records:
 - `ops.rs`: behaviour matched against MAME 0.289's bus log; source compared with `m68000.h`, `m68000.cpp` and `m68000.lst`; no structure, identifiers or comments taken.
 - Ported code: `bcd.rs`. It holds `abcd_mem_predec` and `sbcd_mem_predec`, whose decimal arithmetic follows `alu_abcd8` and `alu_sbcd8` in MAME's `src/devices/cpu/m68000/m68000.h` at `mame0289` step for step (BSD-3-Clause, copyright holder Olivier Galibert). Tests compare both with MAME's functions on every byte pair and both values of X. The notice is in the file's header and in `THIRD-PARTY-NOTICES.md`, which games copy into their releases.
 - Licence exception: `bcd.rs` is BSD-3-Clause, for the reason above. The rest of the crate is `MIT OR Apache-2.0`, so the crate's licence expression is `(MIT OR Apache-2.0) AND BSD-3-Clause`.
+- `tasks.rs`: written here on 2026-12-01 for sf2-definitive#144, and checked that day. Its shape comes from two translated kernels: `Yield` and `Parked` in sfa-definitive's `crates/sfa-engine/src/kernel.rs` (`Trap3` and `Trap4` there are `Registers` and `Frame` here), and sf2-definitive's `crates/sf2-engine/src/kernel.rs` at commit `69c1858`. It holds no ROM addresses and no slot layout; both stay in the games. No code ported from other projects.
 - Dump data: none. No ROM bytes, tables, keys, graphics, sound or text. Comments and tests cite evidence from bus logs: ROM addresses, frame and cycle numbers, instruction forms, small operand fields that decide a form's cost (shift counts), register numbers, and status register values seen on the bus. They quote no larger immediates.
 
 ## Binary files
