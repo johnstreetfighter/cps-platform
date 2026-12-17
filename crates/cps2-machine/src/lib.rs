@@ -11,6 +11,7 @@
 //! - [`machine`]: memory, the bus, CPU time, the interrupt and the frame cut.
 //! - [`ops`]: what each 68000 instruction form costs, in bus order.
 //! - [`eeprom`]: the 93C46 serial EEPROM.
+//! - [`tasks`]: tasks as Rust state machines, for a translated task kernel.
 //!
 //! The machine holds no game data. A game passes in the ROM views it built
 //! from the player's own dump, and the machine reads vectors and tables
@@ -84,6 +85,7 @@ mod bcd;
 pub mod eeprom;
 pub mod machine;
 pub mod ops;
+pub mod tasks;
 
 pub use eeprom::Eeprom;
 pub use machine::{Board, BusEvent, InputChange, Machine, CYCLES_PER_5_FRAMES};
