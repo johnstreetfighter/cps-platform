@@ -21,11 +21,12 @@ Each section records:
 
 ## cps2-machine
 
-- Checked: 2026-11-30, and again on 2026-12-01 for `tasks.rs`
+- Checked: 2026-11-30, 2026-12-01 for `tasks.rs` and 2026-12-18 for `timing.rs`
 - Origin: moved from sfa-definitive, at commit `ae2f8a9`, the head of sfa-definitive#131.
   - `machine.rs` is the generic part of `crates/sfa-engine/src/machine.rs`: the `Board` trait, the machine and its impl, and `BusEvent`. `SfaBoard`, `SfaMachine`, `REGIONS` and the masks stay in sfa-definitive.
   - `ops.rs`, `bcd.rs` and `eeprom.rs` come from `crates/sfa-engine/src/ops.rs` and `crates/sfa-engine/src/eeprom.rs`.
   - Two more forms come from `crates/cps2-machine/src/ops.rs` at sfa-definitive's tag `archive/cps-platform-cps2-machine` (`9e3daf6`): `guard_btst`, first found in `ssf2xj`'s power-on code, and `set_sr`. The tag's other five `ssf2xj` power-on forms cost the same as forms already in sfa-definitive's `ops.rs`, so they were not taken, and `ops.rs` names the form each of those instructions uses.
+  - `timing.rs` adapts the independent interrupt sampling helpers from the Super Turbo engine in sf2-definitive, file `crates/sf2-engine/src/timing.rs`. The tests here use a bare board and synthetic words. No game routines or dump data moved with the helpers.
   - The projects' own account made every commit to these files.
 - Source compared: MAME at tag `mame0289` (github.com/mamedev/mame), fetched and read on 2026-11-30. Paths read:
   - `src/devices/machine/eepromser.cpp`, `eepromser.h`, `eeprom.cpp`, `eeprom.h`.
