@@ -86,6 +86,7 @@ pub mod eeprom;
 pub mod machine;
 pub mod ops;
 pub mod tasks;
+pub mod timing;
 
 pub use eeprom::Eeprom;
 pub use machine::{Board, BusEvent, InputChange, Machine, CYCLES_PER_5_FRAMES};
