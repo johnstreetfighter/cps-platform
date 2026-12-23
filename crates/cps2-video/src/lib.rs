@@ -211,6 +211,8 @@ pub struct VideoState {
     objects: Vec<u8>,
     object_priority: u16,
     sources: Vec<SpriteSource>,
+    partial: Vec<u8>,
+    next_line: usize,
 }
 
 impl Default for VideoState {
@@ -220,6 +222,8 @@ impl Default for VideoState {
             objects: vec![0; 0x2000],
             object_priority: 0,
             sources: Vec::new(),
+            partial: Vec::new(),
+            next_line: 0,
         }
     }
 }
@@ -234,6 +238,8 @@ impl VideoState {
             objects: objects.to_vec(),
             object_priority: priority,
             sources: Vec::new(),
+            partial: Vec::new(),
+            next_line: 0,
         }
     }
 
@@ -336,14 +342,124 @@ impl VideoState {
         margin: usize,
         near: Option<&NearPlane>,
     ) -> Result<Vec<u8>, String> {
+        let mut out = vec![0; (WIDTH + 2 * margin) * HEIGHT * 4];
+        Self::render_band(
+            &self.palette,
+            &self.objects,
+            self.object_priority,
+            graphics,
+            gfx,
+            cps_a,
+            cps_b,
+            output,
+            margin,
+            near,
+            0,
+            HEIGHT,
+            &mut out,
+        )?;
+        Ok(out)
+    }
+
+    /// Render scanlines up through hardware `vpos` using the current register
+    /// state, matching MAME 0.289's `cps_state::raster_irq` partial update.
+    pub fn update_partial(
+        &mut self,
+        vpos: usize,
+        graphics: &Graphics,
+        gfx: &[u8],
+        cps_a: &[u8],
+        cps_b: &[u8],
+        output: &[u8],
+    ) -> Result<(), String> {
+        if !(VISIBLE_Y..VISIBLE_Y + HEIGHT).contains(&vpos) {
+            return Ok(());
+        }
+        let end = vpos - VISIBLE_Y + 1;
+        if end <= self.next_line {
+            return Ok(());
+        }
+        if self.partial.is_empty() {
+            self.partial = vec![0; WIDTH * HEIGHT * 4];
+        }
+        let start = self.next_line;
+        Self::render_band(
+            &self.palette,
+            &self.objects,
+            self.object_priority,
+            graphics,
+            gfx,
+            cps_a,
+            cps_b,
+            output,
+            0,
+            None,
+            start,
+            end,
+            &mut self.partial[start * WIDTH * 4..end * WIDTH * 4],
+        )?;
+        self.next_line = end;
+        Ok(())
+    }
+
+    /// Finish the frame started by [`VideoState::update_partial`], or render
+    /// the whole visible frame if no partial updates ran this frame.
+    pub fn render_frame(
+        &mut self,
+        graphics: &Graphics,
+        gfx: &[u8],
+        cps_a: &[u8],
+        cps_b: &[u8],
+        output: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        if self.next_line == 0 {
+            return self.render(graphics, gfx, cps_a, cps_b, output);
+        }
+        if self.next_line < HEIGHT {
+            let start = self.next_line;
+            Self::render_band(
+                &self.palette,
+                &self.objects,
+                self.object_priority,
+                graphics,
+                gfx,
+                cps_a,
+                cps_b,
+                output,
+                0,
+                None,
+                start,
+                HEIGHT,
+                &mut self.partial[start * WIDTH * 4..],
+            )?;
+        }
+        self.next_line = 0;
+        Ok(std::mem::take(&mut self.partial))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_band(
+        palette: &[u8],
+        objects: &[u8],
+        object_priority: u16,
+        graphics: &Graphics,
+        gfx: &[u8],
+        cps_a: &[u8],
+        cps_b: &[u8],
+        output: &[u8],
+        margin: usize,
+        near: Option<&NearPlane>,
+        y_start: usize,
+        y_end: usize,
+        out: &mut [u8],
+    ) -> Result<(), String> {
         assert!(margin <= MAX_MARGIN, "the margin is at most {MAX_MARGIN}");
         let width = WIDTH + 2 * margin;
+        let rows = y_end - y_start;
+        assert_eq!(out.len(), width * rows * 4);
         let video_control = word(cps_a, 0x22);
-        if video_control & 0x8000 != 0 {
-            return Err("screen flip is not implemented yet".into());
-        }
-        let colors: Vec<u32> = self
-            .palette
+        let flip = video_control & 0x8000 != 0;
+        let colors: Vec<u32> = palette
             .chunks_exact(2)
             .map(|p| {
                 let value = u16::from_be_bytes([p[0], p[1]]);
@@ -352,12 +468,12 @@ impl VideoState {
                 0xff000000 | (channel(8) << 16) | (channel(4) << 8) | channel(0)
             })
             .collect();
-        let mut pixels = vec![0x0bffusize; width * HEIGHT];
+        let mut pixels = vec![0x0bffusize; width * rows];
         let mut priority = vec![0u8; pixels.len()];
         let layer_control = word(cps_b, 0x26);
         let mut layers: [usize; 4] =
             std::array::from_fn(|i| usize::from((layer_control >> (6 + i * 2)) & 3));
-        let mut levels: [u16; 4] = layers.map(|layer| (self.object_priority >> (4 * layer)) & 15);
+        let mut levels: [u16; 4] = layers.map(|layer| (object_priority >> (4 * layer)) & 15);
         for i in 0..3 {
             if layers[i] == 0 {
                 layers[i] = layers[i + 1];
@@ -409,8 +525,12 @@ impl VideoState {
             let tilemap = gfx
                 .get(tile_base..tile_base + 0x4000)
                 .ok_or_else(|| format!("layer {layer} source is outside graphics RAM"))?;
-            for sy in 0..HEIGHT {
-                let raw_y = sy + VISIBLE_Y;
+            for sy in y_start..y_end {
+                let raw_y = if flip {
+                    255 - (sy + VISIBLE_Y)
+                } else {
+                    sy + VISIBLE_Y
+                };
                 let wy = (raw_y + scroll_y) & (size * 64 - 1);
                 let row_scroll = if layer == 2 && video_control & 1 != 0 {
                     let row = (raw_y + usize::from(word(cps_a, 0x20))) & 0x3ff;
@@ -448,8 +568,12 @@ impl VideoState {
                     } else {
                         size * 64
                     };
-                    let wx = (sx + VISIBLE_X + scroll_x + row_scroll + across - margin)
-                        & (across - 1);
+                    let eff_x = if flip {
+                        (511 + margin) - (sx + VISIBLE_X)
+                    } else {
+                        sx + VISIBLE_X - margin
+                    };
+                    let wx = (eff_x + scroll_x + row_scroll) & (across - 1);
                     let col = wx / size;
                     let row = wy / size;
                     let column_height = 256 / size;
@@ -490,7 +614,7 @@ impl VideoState {
                     let half = if layer == 1 { (index >> 5) & 1 } else { 0 };
                     let pen = graphics.pen(mapped, size, x, y, half);
                     if pen != 15 {
-                        let pixel = sy * width + sx;
+                        let pixel = (sy - y_start) * width + sx;
                         pixels[pixel] =
                             layer * 512 + usize::from(attribute & 31) * 16 + usize::from(pen);
                         priority[pixel] |= 1 << order;
@@ -498,14 +622,13 @@ impl VideoState {
                 }
             }
         }
-        let end = self
-            .objects
+        let end = objects
             .chunks_exact(8)
             .position(|entry| word(entry, 2) >= 0x8000 || word(entry, 6) >= 0xff00)
             .unwrap_or(1024);
         let x_offset = 64 - i32::from(word(output, 8));
         let y_offset = 16 - i32::from(word(output, 10));
-        for entry in self.objects[..end * 8].chunks_exact(8).rev() {
+        for entry in objects[..end * 8].chunks_exact(8).rev() {
             let mut x = i32::from(word(entry, 0));
             let mut y = i32::from(word(entry, 2));
             let level = ((x >> 13) & 7) as usize;
@@ -513,6 +636,8 @@ impl VideoState {
             let attribute = word(entry, 6);
             let flip_x = attribute & 0x20 != 0;
             let flip_y = attribute & 0x40 != 0;
+            let draw_flip_x = flip_x ^ flip;
+            let draw_flip_y = flip_y ^ flip;
             if attribute & 0x80 != 0 {
                 x += i32::from(word(output, 8));
                 y += i32::from(word(output, 10));
@@ -520,11 +645,18 @@ impl VideoState {
             let nx = usize::from((attribute >> 8) & 15) + 1;
             let ny = usize::from(attribute >> 12) + 1;
             for ty in 0..ny {
-                let top = ((y + ty as i32 * 16 + y_offset) & 0x3ff) - VISIBLE_Y as i32;
+                let sy_hw = (y + ty as i32 * 16 + y_offset) & 0x3ff;
+                let top = if flip { 256 - 16 - sy_hw } else { sy_hw } - VISIBLE_Y as i32;
                 for tx in 0..nx {
-                    let left =
-                        ((x + tx as i32 * 16 + x_offset) & 0x3ff) - VISIBLE_X as i32 + margin as i32;
-                    if left >= width as i32 || top >= HEIGHT as i32 || left <= -16 || top <= -16 {
+                    let sx_hw = (x + tx as i32 * 16 + x_offset) & 0x3ff;
+                    let left = if flip { 512 - 16 - sx_hw } else { sx_hw }
+                        - VISIBLE_X as i32
+                        + margin as i32;
+                    if left >= width as i32
+                        || top >= y_end as i32
+                        || left <= -16
+                        || top + 16 <= y_start as i32
+                    {
                         continue;
                     }
                     let row = if flip_y { ny - 1 - ty } else { ty };
@@ -537,7 +669,7 @@ impl VideoState {
                     };
                     for py in 0..16 {
                         let sy = top + py as i32;
-                        if !(0..HEIGHT as i32).contains(&sy) {
+                        if !(y_start as i32..y_end as i32).contains(&sy) {
                             continue;
                         }
                         for px in 0..16 {
@@ -548,14 +680,14 @@ impl VideoState {
                             let pen = graphics.pen(
                                 tile,
                                 16,
-                                if flip_x { 15 - px } else { px },
-                                if flip_y { 15 - py } else { py },
+                                if draw_flip_x { 15 - px } else { px },
+                                if draw_flip_y { 15 - py } else { py },
                                 0,
                             );
                             if pen == 15 {
                                 continue;
                             }
-                            let pixel = sy as usize * width + sx as usize;
+                            let pixel = (sy as usize - y_start) * width + sx as usize;
                             if (1u32 << priority[pixel]) & (masks[level] | 0x80000000) == 0 {
                                 pixels[pixel] = usize::from(attribute & 31) * 16 + usize::from(pen);
                             }
@@ -565,10 +697,10 @@ impl VideoState {
                 }
             }
         }
-        Ok(pixels
-            .into_iter()
-            .flat_map(|pen| colors[pen].to_le_bytes())
-            .collect())
+        for (slot, pen) in out.chunks_exact_mut(4).zip(pixels) {
+            slot.copy_from_slice(&colors[pen].to_le_bytes());
+        }
+        Ok(())
     }
 }
 
@@ -636,5 +768,97 @@ mod tests {
             .unwrap();
         assert_eq!(frame.len(), WIDTH * HEIGHT * 4);
         assert_eq!(&frame[0..4], &[0, 0, 85, 255]);
+    }
+
+    #[test]
+    fn flip_screen_rotates_tiles_and_sprites_180_degrees() {
+        // Fill all 4 bitplanes with pen 15 (transparent), except pixel (1, 2)
+        // in tile 0 (shared by 8x8 layer 1 and 16x16 sprite 0) which is pen 1.
+        let mut gfx_rom = vec![0xffu8; 0x200000];
+        for p in 1..4 {
+            gfx_rom[2 * 8 + p] &= !(1 << (7 - 1));
+        }
+        let graphics = Graphics::from_decoded(gfx_rom).unwrap();
+
+        let mut palette = vec![0u8; 0x1800];
+        // Sprite palette 0 pen 1 = bright green (0xf0f0).
+        palette[2..4].copy_from_slice(&0xf0f0u16.to_be_bytes());
+        // Layer 1 palette 0 pen 1 = bright red (0xff00).
+        let l1_idx = 512 + 1;
+        palette[l1_idx * 2..l1_idx * 2 + 2].copy_from_slice(&0xff00u16.to_be_bytes());
+
+        // Single 16x16 sprite at visible (10, 20) with priority 7, code 0, palette 0.
+        let mut objects = vec![0u8; 0x2000];
+        objects[0..2].copy_from_slice(&(((7u16 << 13) | 10).to_be_bytes()));
+        objects[2..4].copy_from_slice(&20u16.to_be_bytes());
+        objects[4..6].copy_from_slice(&0u16.to_be_bytes());
+        objects[6..8].copy_from_slice(&0u16.to_be_bytes());
+        objects[10..12].copy_from_slice(&0x8000u16.to_be_bytes());
+
+        let mut gfx = vec![0u8; 0x30000];
+        // Layer 1 at base 0x0000: all cells tile 1 (transparent) except visible (0, 0).
+        for cell in gfx[0..0x4000].chunks_exact_mut(4) {
+            cell[0..2].copy_from_slice(&1u16.to_be_bytes());
+        }
+        let col = VISIBLE_X / 8;
+        let row = VISIBLE_Y / 8;
+        let index = (row & 31) + ((col & 63) * 32) + ((row & !31) << 6);
+        gfx[index * 4..index * 4 + 2].copy_from_slice(&0u16.to_be_bytes());
+
+        let state = VideoState::from_latches(&palette, &objects, 0);
+        let mut cps_a = [0u8; 0x40];
+        let mut cps_b = [0u8; 0x40];
+        // Enable layer 1 in order slot 0.
+        cps_b[0x26..0x28].copy_from_slice(&0x0042u16.to_be_bytes());
+        let normal = state
+            .render(&graphics, &gfx, &cps_a, &cps_b, &[0; 12])
+            .unwrap();
+        cps_a[0x22..0x24].copy_from_slice(&0x8000u16.to_be_bytes());
+        let flipped = state
+            .render(&graphics, &gfx, &cps_a, &cps_b, &[0; 12])
+            .unwrap();
+
+        let px = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let off = (y * WIDTH + x) * 4;
+            buf[off..off + 4].try_into().unwrap()
+        };
+        // Normal layer 1 pixel is at (1, 2), sprite pixel is at (11, 22).
+        let red = px(&normal, 1, 2);
+        let green = px(&normal, 11, 22);
+        assert_ne!(red, [0, 0, 0, 255]);
+        assert_ne!(green, [0, 0, 0, 255]);
+        assert_ne!(red, green);
+        assert_eq!(px(&flipped, WIDTH - 1 - 1, HEIGHT - 1 - 2), red);
+        assert_eq!(px(&flipped, WIDTH - 1 - 11, HEIGHT - 1 - 22), green);
+    }
+
+    #[test]
+    fn update_partial_splits_frame_across_scanlines_and_ignores_vblank() {
+        let graphics = Graphics::from_decoded(vec![0; 0x200000]).unwrap();
+        let mut pal1 = vec![0u8; 0x1800];
+        pal1[0x0bff * 2..0x0bff * 2 + 2].copy_from_slice(&0x0f00u16.to_be_bytes());
+        let mut pal2 = vec![0u8; 0x1800];
+        pal2[0x0bff * 2..0x0bff * 2 + 2].copy_from_slice(&0x000fu16.to_be_bytes());
+
+        let mut state = VideoState::from_latches(&pal1, &[0; 0x2000], 0);
+        state
+            .update_partial(VISIBLE_Y + 100, &graphics, &[0; 0x30000], &[0; 0x40], &[0; 0x40], &[0; 12])
+            .unwrap();
+        state.palette.copy_from_slice(&pal2);
+        let frame = state
+            .render_frame(&graphics, &[0; 0x30000], &[0; 0x40], &[0; 0x40], &[0; 12])
+            .unwrap();
+        assert_eq!(&frame[(100 * WIDTH) * 4..(100 * WIDTH) * 4 + 4], &[0, 0, 85, 255]);
+        assert_eq!(&frame[(101 * WIDTH) * 4..(101 * WIDTH) * 4 + 4], &[85, 0, 0, 255]);
+
+        // Vblank call after render_frame must be ignored and leave next_line at 0.
+        state
+            .update_partial(245, &graphics, &[0; 0x30000], &[0; 0x40], &[0; 0x40], &[0; 12])
+            .unwrap();
+        assert_eq!(state.next_line, 0);
+        let next = state
+            .render_frame(&graphics, &[0; 0x30000], &[0; 0x40], &[0; 0x40], &[0; 12])
+            .unwrap();
+        assert_eq!(&next[0..4], &[85, 0, 0, 255]);
     }
 }

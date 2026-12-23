@@ -107,6 +107,11 @@ pub trait Board: Sized {
     /// (`released`) or put back in it.
     fn sound_reset(_m: &mut Machine<Self>, _released: bool) {}
 
+    /// Called just before a byte or word write modifies memory, at the write's
+    /// exact bus clock. Boards use this to flush pending raster partial updates
+    /// before mid-frame video or tilemap writes land.
+    fn before_write(_m: &mut Machine<Self>, _address: u32) {}
+
     /// After any write, timed or untimed. `m.clock` is still the cycle the
     /// write is stamped with. A game that will restart its sound CPU at a
     /// quiet point records its shared RAM writes here, against the slice its
@@ -542,6 +547,10 @@ impl<B: Board> Machine<B> {
         }
     }
 
+    fn before_write(&mut self, address: u32) {
+        B::before_write(self, address);
+    }
+
     fn after_write(&mut self, address: u32) {
         B::after_write(self, address);
     }
@@ -556,6 +565,7 @@ impl<B: Board> Machine<B> {
             (u16::from(value), 0x00ff)
         };
         self.record(address, data, mask, false);
+        self.before_write(address);
         self.store(address, value);
         self.after_write(address);
         self.last_bus = self.clock;
@@ -567,6 +577,7 @@ impl<B: Board> Machine<B> {
         self.cut_frames();
         self.before_access(address);
         self.record(address, value, 0xffff, false);
+        self.before_write(address);
         let [high, low] = value.to_be_bytes();
         self.store(address, high);
         self.store(address + 1, low);
@@ -817,8 +828,19 @@ mod tests {
         fn sound_reset(m: &mut Machine<Self>, released: bool) {
             m.board.calls.push(format!("sound_reset {released}"));
         }
+        fn before_write(m: &mut Machine<Self>, address: u32) {
+            if address == 0xff_0000 {
+                let old = m.get16(address);
+                m.board.calls.push(format!("before_write {address:06x} old={old} clk={}", m.clock));
+            }
+        }
         fn after_write(m: &mut Machine<Self>, address: u32) {
-            m.board.calls.push(format!("after_write {address:06x}"));
+            if address == 0xff_0000 {
+                let new = m.get16(address);
+                m.board.calls.push(format!("after_write {address:06x} new={new}"));
+            } else {
+                m.board.calls.push(format!("after_write {address:06x}"));
+            }
         }
     }
 
@@ -827,7 +849,10 @@ mod tests {
         let mut m = Machine::new(Vec::new(), Vec::new(), Log::default());
         m.clock = 197_862;
         m.write16(0xff_0000, 1);
-        assert_eq!(m.board.calls, ["sync 262", "capture", "after_cut", "after_write ff0000"]);
+        assert_eq!(
+            m.board.calls,
+            ["sync 262", "capture", "after_cut", "before_write ff0000 old=0 clk=197862", "after_write ff0000 new=1"]
+        );
         assert_eq!(m.take_frame(), Some(0));
     }
 
@@ -836,7 +861,10 @@ mod tests {
         let mut m = Machine::new(Vec::new(), Vec::new(), Log { hold: true, ..Log::default() });
         m.clock = 197_862;
         m.write16(0xff_0000, 1);
-        assert_eq!(m.board.calls, ["sync 262", "after_write ff0000"]);
+        assert_eq!(
+            m.board.calls,
+            ["sync 262", "before_write ff0000 old=0 clk=197862", "after_write ff0000 new=1"]
+        );
         assert!(!m.has_frame());
         assert_eq!(m.frames_cut(), 0);
         // Once the board can finish it, the frame is cut.
