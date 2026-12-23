@@ -18,6 +18,8 @@ Crates arrive one at a time, each after its provenance check ([PROVENANCE.md](PR
 ## Crates
 
 - `cps2-machine`: the CPS-2 board as a translated 68000 program sees it. It has the memory map and bus timing, the frame cut, the level 2 interrupt, the cost of each 68000 instruction form in bus order, and the 93C46 EEPROM. A game attaches its own state, such as its sound program and capture regions, through the `Board` trait. Its `tasks` module holds what a translated task kernel shares: the `Yield` a task returns, the table of parked continuations, and the `Scheduler` trait that runs a game's own loop until a frame is cut. Its licence is `(MIT OR Apache-2.0) AND BSD-3-Clause`, because `bcd.rs` is adapted from MAME and keeps MAME's BSD-3-Clause notice. A game built with it must copy [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) into each of its releases, as clause 2 of that licence requires. The design is [docs/design/2026-11-30-cps2-machine-split-design.md](docs/design/2026-11-30-cps2-machine-split-design.md).
+- `cps2-video`: the CPS-2 video renderer (graphics decoding, palette DMA, tilemaps, sprite latches, priority masks, and BGRA frame rendering). Its licence is `BSD-3-Clause`, adapted from MAME 0.289 (`cps1.cpp`, `cps1_v.cpp`, `cps2.cpp`).
+- `cps2-qsound`: the QSound stereo DSP model (PCM, ADPCM, echo, FIR, delay, and ready-flag state machine). Its licence is `BSD-3-Clause`, adapted from MAME 0.289 (`qsoundhle.cpp`, `qsoundhle.h`).
 
 Build and test them with `cargo test` and `cargo clippy --all-targets -- -D warnings` at the repository root.
 

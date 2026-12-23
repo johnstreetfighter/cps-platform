@@ -1,0 +1,8 @@
+[package]
+name = "cps2-video"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.82"
+license = "BSD-3-Clause"
+description = "CPS-2 video hardware renderer (graphics decoding, palette DMA, tilemaps, sprite latches, priority masks)"
+publish = false
