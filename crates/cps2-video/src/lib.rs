@@ -36,6 +36,12 @@
 
 pub const WIDTH: usize = 384;
 pub const HEIGHT: usize = 224;
+
+/// The most columns [`VideoState::render_wide`] can add on each side: the
+/// distance from the start of the hardware's line to the first visible
+/// column.
+pub const MAX_MARGIN: usize = 64;
+
 const VISIBLE_X: usize = 64;
 const VISIBLE_Y: usize = 16;
 
@@ -47,8 +53,17 @@ pub struct Graphics {
 
 impl Graphics {
     /// Wrap graphics bytes that have already been unshuffled into four planes.
-    pub fn from_decoded(bytes: Vec<u8>) -> Self {
-        Self { bytes }
+    ///
+    /// Rejects empty buffers and lengths that are not multiples of 512 bytes
+    /// (the largest tile stride), so tile indexing can never divide by zero.
+    pub fn from_decoded(bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.is_empty() || bytes.len() % 512 != 0 {
+            return Err(format!(
+                "decoded graphics size {:#x} must be a non-zero multiple of 512",
+                bytes.len()
+            ));
+        }
+        Ok(Self { bytes })
     }
 
     /// Unshuffle `ROM_LOAD64_WORD` graphics parts into the four-plane layout
@@ -128,12 +143,74 @@ fn base(cps_a: &[u8], register: usize, alignment: usize) -> usize {
     ((usize::from(word(cps_a, register)) * 256) & 0x3ffff) & !(alignment - 1)
 }
 
+/// Where a run of entries in the sprite list came from: the object record
+/// the board was drawing when it wrote them.
+///
+/// This is kept beside the board, for whoever draws the picture. It is not
+/// in any of the board's memory, the board never reads it, and recording it
+/// spends none of the board's time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpriteSource {
+    /// The first entry's place in the list, counting from the list's start
+    /// at `708000`.
+    pub first: u16,
+    /// How many entries.
+    pub count: u16,
+    /// The address of the object record, or of the prepared sprite buffer
+    /// the entries were copied from.
+    pub record: u32,
+}
+
+/// A near layer (scroll 1) laid out whole, 1024 dots wide, for a wide
+/// picture to read in place of the board's own 512-dot plane. It is made
+/// beside the board and is not part of it.
+#[derive(Clone, Debug)]
+pub struct NearPlane {
+    cells: Vec<u8>,
+    /// The layer's place across, from its record. The scroll register
+    /// holds the place less 64, but only to 512 dots, which is not enough
+    /// to say where in a plane 1024 dots wide the view is.
+    pub place: usize,
+}
+
+impl Default for NearPlane {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NearPlane {
+    pub const COLUMNS: usize = 128;
+    pub const ROWS: usize = 64;
+
+    /// An empty plane.
+    pub fn new() -> Self {
+        Self {
+            cells: vec![0; Self::COLUMNS * Self::ROWS * 4],
+            place: 0,
+        }
+    }
+
+    /// Put a cell's tile word and attribute word at a column and row.
+    pub fn set(&mut self, column: usize, row: usize, cell: [u8; 4]) {
+        let at = (column * Self::ROWS + row) * 4;
+        self.cells[at..at + 4].copy_from_slice(&cell);
+    }
+
+    /// The cell at a column and row.
+    pub fn cell(&self, column: usize, row: usize) -> &[u8] {
+        let at = (column * Self::ROWS + row) * 4;
+        &self.cells[at..at + 4]
+    }
+}
+
 /// The palette and sprite data that survive writes to their source RAM.
 #[derive(Clone, Debug)]
 pub struct VideoState {
     palette: Vec<u8>,
     objects: Vec<u8>,
     object_priority: u16,
+    sources: Vec<SpriteSource>,
 }
 
 impl Default for VideoState {
@@ -142,6 +219,7 @@ impl Default for VideoState {
             palette: vec![0; 0x1800],
             objects: vec![0; 0x2000],
             object_priority: 0,
+            sources: Vec::new(),
         }
     }
 }
@@ -155,6 +233,7 @@ impl VideoState {
             palette: palette.to_vec(),
             objects: objects.to_vec(),
             object_priority: priority,
+            sources: Vec::new(),
         }
     }
 
@@ -164,6 +243,11 @@ impl VideoState {
 
     pub fn objects(&self) -> &[u8] {
         &self.objects
+    }
+
+    /// The object priority register latched with the object list.
+    pub fn object_priority(&self) -> u16 {
+        self.object_priority
     }
 
     /// A write to CPS-A's palette base triggers this copy in MAME.
@@ -194,6 +278,19 @@ impl VideoState {
         self.object_priority = priority;
     }
 
+    /// Keep where the latched list's entries came from, beside it.
+    pub fn latch_sources(&mut self, sources: &[SpriteSource]) {
+        self.sources.clear();
+        self.sources.extend_from_slice(sources);
+    }
+
+    /// Where the entries of the latched sprite list came from, in the
+    /// order the board drew them. Empty for a state restored from a
+    /// capture, which records no sources.
+    pub fn sprite_sources(&self) -> &[SpriteSource] {
+        &self.sources
+    }
+
     /// Render the visible 384x224 area in the capture's B, G, R, A order.
     pub fn render(
         &self,
@@ -203,6 +300,44 @@ impl VideoState {
         cps_b: &[u8],
         output: &[u8],
     ) -> Result<Vec<u8>, String> {
+        self.render_wide(graphics, gfx, cps_a, cps_b, output, 0)
+    }
+
+    /// Render the visible area with `margin` more columns on each side, in
+    /// the capture's B, G, R, A order: `384 + 2 * margin` by 224 pixels.
+    ///
+    /// The extra columns show what the video hardware holds beside the
+    /// screen: the scroll layers' tiles there, and the parts of objects
+    /// that reach past the edge. The board is not asked for anything and
+    /// nothing in it changes. `margin` is at most [`MAX_MARGIN`], which is
+    /// as far left as the hardware's own line reaches.
+    pub fn render_wide(
+        &self,
+        graphics: &Graphics,
+        gfx: &[u8],
+        cps_a: &[u8],
+        cps_b: &[u8],
+        output: &[u8],
+        margin: usize,
+    ) -> Result<Vec<u8>, String> {
+        self.render_wide_near(graphics, gfx, cps_a, cps_b, output, margin, None)
+    }
+
+    /// [`VideoState::render_wide`], with scroll 1 read from `near` when
+    /// one is given, in place of the board's own plane.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_wide_near(
+        &self,
+        graphics: &Graphics,
+        gfx: &[u8],
+        cps_a: &[u8],
+        cps_b: &[u8],
+        output: &[u8],
+        margin: usize,
+        near: Option<&NearPlane>,
+    ) -> Result<Vec<u8>, String> {
+        assert!(margin <= MAX_MARGIN, "the margin is at most {MAX_MARGIN}");
+        let width = WIDTH + 2 * margin;
         let video_control = word(cps_a, 0x22);
         if video_control & 0x8000 != 0 {
             return Err("screen flip is not implemented yet".into());
@@ -217,7 +352,7 @@ impl VideoState {
                 0xff000000 | (channel(8) << 16) | (channel(4) << 8) | channel(0)
             })
             .collect();
-        let mut pixels = vec![0x0bffusize; WIDTH * HEIGHT];
+        let mut pixels = vec![0x0bffusize; width * HEIGHT];
         let mut priority = vec![0u8; pixels.len()];
         let layer_control = word(cps_b, 0x26);
         let mut layers: [usize; 4] =
@@ -287,20 +422,53 @@ impl VideoState {
                 } else {
                     0
                 };
-                for sx in 0..WIDTH {
-                    let wx = (sx + VISIBLE_X + scroll_x + row_scroll) & (size * 64 - 1);
+                let whole = if layer == 1 { near } else { None };
+                // In a whole near layer the register says where the view
+                // is to 512 dots. Of the two places that leaves, take the
+                // one nearer the layer's record.
+                let scroll_x = match whole {
+                    Some(plane) => {
+                        let low = scroll_x & 0x1ff;
+                        let want = (plane.place + 0x400 - 0x40) & 0x3ff;
+                        let apart = |at: usize| {
+                            let d = (at + 0x400 - want) & 0x3ff;
+                            d.min(0x400 - d)
+                        };
+                        if apart(low) <= apart(low + 0x200) {
+                            low
+                        } else {
+                            low + 0x200
+                        }
+                    }
+                    None => scroll_x,
+                };
+                for sx in 0..width {
+                    let across = if whole.is_some() {
+                        NearPlane::COLUMNS * 8
+                    } else {
+                        size * 64
+                    };
+                    let wx = (sx + VISIBLE_X + scroll_x + row_scroll + across - margin)
+                        & (across - 1);
                     let col = wx / size;
                     let row = wy / size;
                     let column_height = 256 / size;
                     let low = column_height - 1;
-                    let index = (row & low) + (col * column_height) + ((row & !low) << 6);
-                    let raw_code = usize::from(word(tilemap, index * 4));
+                    // The cell's place in the board's plane. A whole near
+                    // layer keeps the half of the tile sheet the board's
+                    // plane would give the same column.
+                    let index = (row & low) + ((col & 63) * column_height) + ((row & !low) << 6);
+                    let cell = match whole {
+                        Some(plane) => plane.cell(col, row),
+                        None => &tilemap[index * 4..index * 4 + 4],
+                    };
+                    let raw_code = usize::from(word(cell, 0));
                     let code = if layer == 3 {
                         raw_code & 0x3fff
                     } else {
                         raw_code
                     };
-                    let attribute = word(tilemap, index * 4 + 2);
+                    let attribute = word(cell, 2);
                     let x = if attribute & 0x20 != 0 {
                         size - 1 - wx % size
                     } else {
@@ -322,7 +490,7 @@ impl VideoState {
                     let half = if layer == 1 { (index >> 5) & 1 } else { 0 };
                     let pen = graphics.pen(mapped, size, x, y, half);
                     if pen != 15 {
-                        let pixel = sy * WIDTH + sx;
+                        let pixel = sy * width + sx;
                         pixels[pixel] =
                             layer * 512 + usize::from(attribute & 31) * 16 + usize::from(pen);
                         priority[pixel] |= 1 << order;
@@ -354,8 +522,9 @@ impl VideoState {
             for ty in 0..ny {
                 let top = ((y + ty as i32 * 16 + y_offset) & 0x3ff) - VISIBLE_Y as i32;
                 for tx in 0..nx {
-                    let left = ((x + tx as i32 * 16 + x_offset) & 0x3ff) - VISIBLE_X as i32;
-                    if left >= WIDTH as i32 || top >= HEIGHT as i32 || left <= -16 || top <= -16 {
+                    let left =
+                        ((x + tx as i32 * 16 + x_offset) & 0x3ff) - VISIBLE_X as i32 + margin as i32;
+                    if left >= width as i32 || top >= HEIGHT as i32 || left <= -16 || top <= -16 {
                         continue;
                     }
                     let row = if flip_y { ny - 1 - ty } else { ty };
@@ -373,7 +542,7 @@ impl VideoState {
                         }
                         for px in 0..16 {
                             let sx = left + px as i32;
-                            if !(0..WIDTH as i32).contains(&sx) {
+                            if !(0..width as i32).contains(&sx) {
                                 continue;
                             }
                             let pen = graphics.pen(
@@ -386,7 +555,7 @@ impl VideoState {
                             if pen == 15 {
                                 continue;
                             }
-                            let pixel = sy as usize * WIDTH + sx as usize;
+                            let pixel = sy as usize * width + sx as usize;
                             if (1u32 << priority[pixel]) & (masks[level] | 0x80000000) == 0 {
                                 pixels[pixel] = usize::from(attribute & 31) * 16 + usize::from(pen);
                             }
@@ -422,6 +591,22 @@ mod tests {
     }
 
     #[test]
+    fn from_decoded_rejects_empty_and_too_small_buffers() {
+        assert!(Graphics::from_decoded(Vec::new()).is_err());
+        assert!(Graphics::from_decoded(vec![0; 64]).is_err());
+        assert!(Graphics::from_decoded(vec![0; 511]).is_err());
+
+        let graphics = Graphics::from_decoded(vec![0; 512]).unwrap();
+        let state = VideoState::default();
+        let mut cps_b = [0u8; 0x40];
+        cps_b[0x27] = 0x42;
+        let frame = state
+            .render(&graphics, &[0; 0x30000], &[0; 0x40], &cps_b, &[0; 12])
+            .unwrap();
+        assert_eq!(frame.len(), WIDTH * HEIGHT * 4);
+    }
+
+    #[test]
     fn palette_dma_skips_leading_disabled_pages() {
         let mut gfx = vec![0u8; 0x4000];
         gfx[0..0x400].fill(0xaa);
@@ -440,7 +625,7 @@ mod tests {
 
     #[test]
     fn render_produces_backdrop_bgra_frame() {
-        let graphics = Graphics::from_decoded(vec![0; 0x200000]);
+        let graphics = Graphics::from_decoded(vec![0; 0x200000]).unwrap();
         let mut state = VideoState::default();
         let mut palette = vec![0u8; 0x1800];
         // Backdrop color is palette index 0x0bff: brightness 0x0, R=15, G=0, B=0.
