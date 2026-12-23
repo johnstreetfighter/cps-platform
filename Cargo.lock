@@ -5,3 +5,11 @@ version = 4
 [[package]]
 name = "cps2-machine"
 version = "0.1.0"
+
+[[package]]
+name = "cps2-qsound"
+version = "0.1.0"
+
+[[package]]
+name = "cps2-video"
+version = "0.1.0"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cps2-machine"]
+members = ["crates/cps2-machine", "crates/cps2-video", "crates/cps2-qsound"]
 
 [workspace.package]
 version = "0.1.0"

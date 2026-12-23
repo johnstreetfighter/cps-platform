@@ -1,0 +1,8 @@
+[package]
+name = "cps2-qsound"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.82"
+license = "BSD-3-Clause"
+description = "QSound stereo DSP model (PCM, ADPCM, echo, FIR, delay, and ready-flag state machine)"
+publish = false

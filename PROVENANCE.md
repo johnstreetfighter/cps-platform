@@ -42,6 +42,22 @@ Each section records:
 - `tasks.rs`: written here on 2026-12-01 for sf2-definitive#144, and checked that day. Its shape comes from two translated kernels: `Yield` and `Parked` in sfa-definitive's `crates/sfa-engine/src/kernel.rs` (`Trap3` and `Trap4` there are `Registers` and `Frame` here), and sf2-definitive's `crates/sf2-engine/src/kernel.rs` at commit `69c1858`. It holds no ROM addresses and no slot layout; both stay in the games. No code ported from other projects.
 - Dump data: none. No ROM bytes, tables, keys, graphics, sound or text. Comments and tests cite evidence from bus logs: ROM addresses, frame and cycle numbers, instruction forms, small operand fields that decide a form's cost (shift counts), register numbers, and status register values seen on the bus. They quote no larger immediates.
 
+## cps2-video
+
+- Checked: 2026-12-23
+- Origin: moved from sfa-definitive, `crates/sfa-engine/src/video.rs` at commit `94309828b43c043c5cdc5b60528e16efa3d0fcae` (verified on `johnstreetfighter/sfa-definitive` `main`). Game-specific ROM tables and ZIP loading stayed out of this crate; callers pass raw `ROM_LOAD64_WORD` slices to `Graphics::decode_load64_word` or already-decoded bytes to `Graphics::from_decoded` (validated as a non-zero multiple of 512 bytes). Includes `MAX_MARGIN`, `SpriteSource`, `NearPlane`, `object_priority`, `latch_sources`, `sprite_sources`, `render_wide`, and `render_wide_near` so `sfa-definitive` can adopt the crate without losing wide rendering.
+- Ported code: adapted from MAME 0.289 (`src/mame/capcom/cps1.cpp`, `cps1_v.cpp`, and `cps2.cpp`, BSD-3-Clause, copyright holders Paul Leaman, Andreas Naive, and Nicola Salmoria). The notice is in the file's header and in `THIRD-PARTY-NOTICES.md`.
+- Dump data: none. No ROM bytes, palettes, graphics, or hashes.
+- Licence exception: BSD-3-Clause, for the reason above.
+
+## cps2-qsound
+
+- Checked: 2026-12-23
+- Origin: moved from sfa-definitive, `crates/sfa-engine/src/qsound.rs` at commit `94309828b43c043c5cdc5b60528e16efa3d0fcae` (verified on `johnstreetfighter/sfa-definitive` `main`). Game-specific ROM tables and ZIP loading stayed out of this crate; callers pass raw sample bytes and DSP firmware to `SampleRom::from_bytes`. `ReadyState` is extracted from the `QSound` ready-flag state machine in `sfa-definitive` `crates/sfa-engine/src/sound.rs` at `94309828b43c043c5cdc5b60528e16efa3d0fcae` (also copied into `sf2-definitive` `crates/sf2-engine/src/sound.rs` under `#349`), exposing the `d007` ready-flag timing for callers without a loaded `SampleRom`.
+- Ported code: adapted from MAME 0.289 (`src/devices/sound/qsoundhle.cpp` and `qsoundhle.h`, BSD-3-Clause, copyright holders superctr and Valley Bell). The notice is in the file's header and in `THIRD-PARTY-NOTICES.md`.
+- Dump data: none. No ROM bytes, samples, DSP firmware, or hashes.
+- Licence exception: BSD-3-Clause, for the reason above.
+
 ## Binary files
 
 Binary files are refused unless listed here, one path per line between the markers, with a reason after the path.
