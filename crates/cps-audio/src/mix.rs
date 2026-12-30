@@ -135,8 +135,9 @@ impl YmSink {
     }
 }
 
-/// Producer implemented by a game's music CPU runner.
-pub trait FmRunner: Send + 'static {
+/// Producer implemented by a game's music CPU runner. Constructed inside
+/// [`YmStream::spawn`]'s worker thread, so it need not be `Send`.
+pub trait FmRunner: 'static {
     /// Current chip clock.
     fn clock(&self) -> u64;
     /// Advance up to `target_clock`, handing completed samples to `sink`.
@@ -404,6 +405,44 @@ mod tests {
         assert!((r + 0.0105).abs() < 1e-4, "right={r}");
         let (base, _, _) = stream.samples();
         assert_eq!(base, 10);
+    }
+
+    #[test]
+    fn ym_stream_runs_non_send_opm_runner() {
+        struct OpmRunner {
+            opm: crate::opm::Opm,
+            clock: u64,
+            sample: u64,
+        }
+        impl FmRunner for OpmRunner {
+            fn clock(&self) -> u64 {
+                self.clock
+            }
+            fn step_to(&mut self, target_clock: u64, sink: &YmSink) {
+                let first = self.sample;
+                let mut left = Vec::new();
+                let mut right = Vec::new();
+                while self.clock < target_clock {
+                    let s = self.opm.sample();
+                    left.push(s[0] as f32 / 32768.0);
+                    right.push(s[1] as f32 / 32768.0);
+                    self.sample += 1;
+                    self.clock += 64;
+                }
+                if !left.is_empty() {
+                    sink.hand_over(first, &mut left, &mut right);
+                }
+            }
+        }
+        let stream = YmStream::spawn("test-opm", 0.05, |_| {
+            Box::new(OpmRunner {
+                opm: crate::opm::Opm::new(),
+                clock: 0,
+                sample: 0,
+            })
+        });
+        assert!(stream.wait_ready(0.01));
+        let _ = stream.sample_at(0.005);
     }
 
     #[test]

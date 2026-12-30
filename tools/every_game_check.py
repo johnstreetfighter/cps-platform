@@ -93,9 +93,9 @@ GAMES: dict[str, Game] = {
                 ("cargo", "nextest", "run", "--cargo-profile", "suite", "--workspace", "--no-fail-fast", "--build-jobs", "4", "--profile", "serial"),
             ),
             Stage(
-                "tests (sf-compare, sf-host, sf-relay, rest)",
-                ("cargo", "nextest", "run", "--cargo-profile", "suite", "-p", "sf-compare", "-p", "sf-host", "-p", "sf-relay",
-                 "--no-fail-fast", "--build-jobs", "4"),
+                "tests (sf-audio, sf-compare, sf-game, sf-host, sf-relay)",
+                ("cargo", "nextest", "run", "--cargo-profile", "suite", "-p", "sf-audio", "-p", "sf-compare", "-p", "sf-game", "-p", "sf-host", "-p", "sf-relay",
+                 "--no-fail-fast", "--build-jobs", "4", "--test-threads", "4"),
             ),
         ),
         full_stages=(
