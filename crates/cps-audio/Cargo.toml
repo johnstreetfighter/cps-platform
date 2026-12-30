@@ -1,0 +1,10 @@
+[package]
+name = "cps-audio"
+version.workspace = true
+edition.workspace = true
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+description = "Shared sound-chip models (MSM5205, YM2151 via ymfm) and chip stream mixing"
+
+[dependencies]
+ymfm-sys = "0.2.0"
+cxx = "1"

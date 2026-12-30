@@ -72,6 +72,7 @@ class Game:
     full_stages: tuple[Stage, ...] | None = None  # the whole suite, when stages is a subset
     dump_env: tuple[str, ...] = ()  # environment variables naming the dump folder
     dump_paths: tuple[str, ...] = ()  # paths inside the game checkout
+    deliberate_changes: tuple[str, ...] = ()  # intentional behavior changes noted in reports
     python_stage_env: dict = field(default_factory=dict, hash=False)
 
 
@@ -87,17 +88,26 @@ GAMES: dict[str, Game] = {
         # sf-compare). Its engine tests take about 45 minutes and don't touch them.
         (
             Stage("build", ("cargo", "check", "--workspace", "--all-targets")),
-            Stage("tests (serial pass: sf-host, sf-relay)", ("cargo", "suite-serial")),
             Stage(
-                "tests (sf-compare, sf-host, sf-relay, rest)",
-                ("cargo", "nextest", "run", "--cargo-profile", "suite", "-p", "sf-compare", "-p", "sf-host", "-p", "sf-relay",
-                 "--no-fail-fast", "--build-jobs", "4"),
+                "tests (serial pass: sf-host, sf-relay)",
+                ("cargo", "nextest", "run", "--cargo-profile", "suite", "--workspace", "--no-fail-fast", "--build-jobs", "4", "--profile", "serial"),
+            ),
+            Stage(
+                "tests (sf-audio, sf-compare, sf-game, sf-host, sf-relay)",
+                ("cargo", "nextest", "run", "--cargo-profile", "suite", "-p", "sf-audio", "-p", "sf-compare", "-p", "sf-game", "-p", "sf-host", "-p", "sf-relay",
+                 "--no-fail-fast", "--build-jobs", "4", "--test-threads", "4"),
             ),
         ),
         full_stages=(
             Stage("build", ("cargo", "check", "--workspace", "--all-targets")),
-            Stage("tests (parallel pass)", ("cargo", "suite-parallel")),
-            Stage("tests (serial pass)", ("cargo", "suite-serial")),
+            Stage(
+                "tests (parallel pass)",
+                ("cargo", "nextest", "run", "--cargo-profile", "suite", "--workspace", "--no-fail-fast", "--build-jobs", "4"),
+            ),
+            Stage(
+                "tests (serial pass)",
+                ("cargo", "nextest", "run", "--cargo-profile", "suite", "--workspace", "--no-fail-fast", "--build-jobs", "4", "--profile", "serial"),
+            ),
         ),
         dump_paths=("sf.7z", "tools/reference/local"),
     ),
@@ -108,6 +118,9 @@ GAMES: dict[str, Game] = {
             Stage("tests", ("cargo", "test", "--workspace", "--release")),
         ),
         dump_env=("SFA_ROMPATH",),
+        deliberate_changes=(
+            "Runs at CPS-2 board rate (15625/262 = 59.637405 Hz) instead of 60 Hz (~0.6% slower; ADR 0002).",
+        ),
     ),
     "sf2-definitive": Game(
         "sf2-definitive",
@@ -247,6 +260,7 @@ class GameResult:
     note: str = ""
     mode: str = "full"
     mode_why: str = ""
+    deliberate_changes: tuple[str, ...] = ()
 
 
 def run_stage(stage: Stage, cwd: Path, patches: list[str], log_dir: Path, game: str, timeout: float | None) -> StageResult:
@@ -272,7 +286,7 @@ def run_stage(stage: Stage, cwd: Path, patches: list[str], log_dir: Path, game: 
 def check_game(game: Game, game_dir: Path, candidate: Path, crates: dict[str, Path], log_dir: Path,
                require_dumps: bool, timeout: float | None, url_pattern: re.Pattern,
                full: bool = False, sha: str | None = None) -> GameResult:
-    result = GameResult(game.name, PASSED, game_dir)
+    result = GameResult(game.name, PASSED, game_dir, deliberate_changes=game.deliberate_changes)
     if not (game_dir / "Cargo.toml").is_file() and not (game_dir / "tests").is_dir():
         result.status, result.note = FAILED, f"no checkout at {game_dir.name}/ (give its place with --game, {env_key(game.name)} or {LOCAL_FILE})"
         return result
@@ -345,6 +359,8 @@ def render(candidate_label: str, results: list[GameResult]) -> str:
             lines.append(f"  - {s.name}: {s.status}{extra}, {s.seconds:.0f}s")
         if r.note:
             lines.append(f"  note: {r.note}")
+        for change in r.deliberate_changes:
+            lines.append(f"  deliberate change: {change}")
     verdict = "FAILED" if any(r.status == FAILED for r in results) else "PASSED"
     lines += ["", f"Result: {verdict}"]
     return "\n".join(lines)
@@ -395,6 +411,7 @@ def main(argv: list[str]) -> int:
             args.json.write_text(json.dumps([{
                 "game": r.name, "status": r.status, "mode": r.mode, "mode_why": r.mode_why, "uses_platform": r.uses_platform, "dump": r.dump, "note": r.note,
                 "stages": [{"name": s.name, "status": s.status, "seconds": round(s.seconds, 1), "note": s.note} for s in r.stages],
+                "deliberate_changes": list(r.deliberate_changes),
             } for r in results], indent=2), encoding="utf-8")
         if args.log_dir is None and any(r.status == FAILED for r in results):
             keep = Path(tempfile.gettempdir()) / "every-game-logs"

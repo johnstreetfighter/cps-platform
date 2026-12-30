@@ -58,6 +58,28 @@ Each section records:
 - Dump data: none. No ROM bytes, samples, DSP firmware, or hashes.
 - Licence exception: BSD-3-Clause, for the reason above.
 
+## cps-audio
+
+- Checked: 2026-12-29
+- Origin: moved from `johnstreetfighter/sf1-port` `main` at commit `8c97616fa5da4c768afca7cf4b0271b4ba43e057`:
+  - `msm5205.rs` from `crates/sf-audio/src/msm5205.rs`.
+  - `opm.rs` from `crates/sf-audio/src/opm.rs`.
+  - `latch.rs` from `LatchTimeline` in `crates/sf-audio/src/lib.rs` (SF1-specific cycle constants stay in `sf1-port`).
+  - `mix.rs` extracts the generic delayed MSM5205 step queue, threaded YM2151 lookahead stream, and stereo gain mixing from `crates/sf-audio/src/mix.rs`. Translated sound-CPU programs, score formats, and voice packs stay in `sf1-port`.
+- Ported code:
+  - `msm5205.rs` follows the MSM5205 4-bit ADPCM model in MAME 0.289 (`src/devices/sound/msm5205.cpp`, BSD-3-Clause, copyright Aaron Giles). Notice is in the file header and `THIRD-PARTY-NOTICES.md`.
+  - `opm.rs` wraps `ymfm-sys` `0.2.0` (`h1romas4/ymfm-sys`, BSD-3-Clause), which vendors `ymfm` (copyright Aaron Giles, BSD-3-Clause). Notice is in the file header and `THIRD-PARTY-NOTICES.md`.
+  - `latch.rs` and `mix.rs` are project-written (`MIT OR Apache-2.0`).
+- Dump data: none. No ROM bytes, samples, or hashes.
+- Licence exception: `(MIT OR Apache-2.0) AND BSD-3-Clause`, for `msm5205.rs` and `ymfm-sys`/`ymfm`.
+
+## cps-host
+
+- Checked: 2026-12-29
+- Origin: merged from `johnstreetfighter/sf1-port` `main` at commit `8c97616fa5da4c768afca7cf4b0271b4ba43e057` (`crates/sf-host/src/{bindings,clipboard,gpu_window,input,keys,log,look,pacing,pads,panel,picture,shaders,audio}.rs`) and `johnstreetfighter/sfa-definitive` `main` at commit `5f9e7b8a2c05544843289589f64abbe1e77db044` (`crates/sfa-host/src/{keys,look,pacing,pads,sound,window}.rs`). Game-specific ROM lookup, art, stages, themes, netplay, replays, jukebox, and translated sound stay in the game repositories.
+- Ported code: none. Uses `librashader` `0.12.1` as an unmodified Cargo dependency under `MPL-2.0` (its dual-licence option `MPL-2.0 OR GPL-3.0-only`). Vendored RetroArch shader files (`.slang`, `.slangp`, `.png` lookup tables) and per-game presets remain in each game repository under their upstream licences.
+- Dump data: none. Unit tests create synthetic temporary shaders and test patterns at run time.
+
 ## Binary files
 
 Binary files are refused unless listed here, one path per line between the markers, with a reason after the path.

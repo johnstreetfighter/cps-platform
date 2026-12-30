@@ -224,6 +224,20 @@ class EveryGameCheck(unittest.TestCase):
             self.assertEqual(len(label), 12)
             self.assertTrue(sha.startswith(label))
 
+    def test_deliberate_changes_are_rendered_for_sfa_definitive(self) -> None:
+        changes = egc.GAMES["sfa-definitive"].deliberate_changes
+        self.assertTrue(any("59.637405" in c and "0.6%" in c for c in changes), changes)
+        result = egc.GameResult(
+            "sfa-definitive",
+            egc.PASSED,
+            Path("."),
+            uses_platform=True,
+            dump="SFA_ROMPATH",
+            deliberate_changes=changes,
+        )
+        text = egc.render("cand", [result])
+        self.assertIn("deliberate change: Runs at CPS-2 board rate", text)
+
 
 if __name__ == "__main__":
     unittest.main()
