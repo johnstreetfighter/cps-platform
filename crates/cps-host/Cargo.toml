@@ -1,0 +1,20 @@
+[package]
+name = "cps-host"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Shared host layer: board-rate pacing, GPU window, CRT Looks loader, pads, bindings, and sound output"
+
+[dependencies]
+winit = "0.30.13"
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "dx12"] }
+pollster = "0.3"
+cpal = "0.15.3"
+gilrs = "0.11"
+# RetroArch presets run through librashader's wgpu runtime only.
+# librashader is MPL-2.0 OR GPL-3.0-only; this crate uses it under MPL-2.0.
+librashader = { version = "0.12.1", default-features = false, features = ["runtime-wgpu", "presets"] }
+
+[target.'cfg(windows)'.dependencies]
+gilrs-core = "0.6"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }

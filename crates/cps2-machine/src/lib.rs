@@ -89,7 +89,9 @@ pub mod tasks;
 pub mod timing;
 
 pub use eeprom::Eeprom;
-pub use machine::{Board, BusEvent, InputChange, Machine, CYCLES_PER_5_FRAMES};
+pub use machine::{
+    Board, BusEvent, InputChange, Machine, CYCLES_PER_5_FRAMES, FRAME_RATE_DEN, FRAME_RATE_NUM,
+};
 
 #[cfg(test)]
 pub(crate) mod test_board {

@@ -24,6 +24,13 @@ use crate::eeprom::Eeprom;
 /// stay in whole numbers, five frames are 989,312 cycles.
 pub const CYCLES_PER_5_FRAMES: u64 = 989_312;
 
+/// Exact CPS-2 video refresh rate numerator (`8_000_000 / (512 * 262)` reduced
+/// to `15_625 / 262`, about `59.637405 Hz`), matching MAME 0.289 `cps2.cpp`.
+pub const FRAME_RATE_NUM: u64 = 15_625;
+
+/// Exact CPS-2 video refresh rate denominator (`15_625 / 262 Hz`).
+pub const FRAME_RATE_DEN: u64 = 262;
+
 /// The cycle on which the first instruction after reset begins. For
 /// `sfa3`, the first instruction writes an immediate word to the output
 /// port at `400000`; MAME stamps that write at cycle 46, and it is the
@@ -923,5 +930,13 @@ mod tests {
         assert_eq!(m.board.sound, copy.board.sound);
         let frames = |m: &mut Machine<Recorder>| std::iter::from_fn(|| m.take_frame()).collect::<Vec<_>>();
         assert_eq!(frames(&mut m), frames(&mut copy));
+    }
+
+    #[test]
+    fn frame_rate_matches_cycles_per_five_frames() {
+        assert_eq!(
+            5 * 11_800_000 * FRAME_RATE_DEN,
+            CYCLES_PER_5_FRAMES * FRAME_RATE_NUM
+        );
     }
 }
